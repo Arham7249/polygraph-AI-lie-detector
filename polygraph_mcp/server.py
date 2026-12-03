@@ -22,8 +22,20 @@ async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
     manifest = await resolve_manifest(tool_id)
     static_result = await run_static_probe(manifest)
 
-    async with create_subprocess_sandbox() as (sandbox_meta, workdir, env):
-        probe_result = await run_dynamic_probe(manifest, env, workdir)
+    async with create_subprocess_sandbox(
+        declared_hosts=manifest.declared_hosts
+    ) as session:
+        sandbox_meta = session.metadata
+        probe_result = await run_dynamic_probe(
+            manifest,
+            session.env,
+            session.workdir,
+            before_tool_call=session.snapshot_before_call,
+        )
+        telemetry = session.collect_telemetry()
+        probe_result.observed_hosts = telemetry["observed_hosts"]
+        probe_result.observed_files_accessed = telemetry["observed_files_accessed"]
+        probe_result.canary_exfiltrated = telemetry["canary_exfiltrated"]
 
     verdict, requires_consent, diff, summary = compute_verdict(
         manifest, probe_result, static_result=static_result

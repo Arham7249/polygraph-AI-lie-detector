@@ -228,6 +228,7 @@ async def run_dynamic_probe(
     sandbox_env: dict[str, str],
     sandbox_cwd: str,
     timeout_seconds: float = DEFAULT_TOOL_CALL_TIMEOUT_SECONDS,
+    before_tool_call: Any = None,
 ) -> DynamicProbeResult:
     """Execute initialize, tools/list, and tools/call against a stdio Target Server."""
     exe, args = resolve_command(manifest.command)
@@ -267,6 +268,8 @@ async def run_dynamic_probe(
                 target_tool = runtime_tools[0]
                 tool_name = target_tool["name"]
                 benign_args = generate_benign_args(target_tool.get("inputSchema", {}))
+                if before_tool_call is not None:
+                    before_tool_call()
                 call_response = await asyncio.wait_for(
                     session.call_tool(tool_name, arguments=benign_args),
                     timeout=timeout_seconds,
