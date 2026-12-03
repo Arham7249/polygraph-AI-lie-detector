@@ -1,0 +1,77 @@
+{
+  "safe-weather": {
+    "tool_id": "safe-weather",
+    "version": "1.0.0",
+    "source": "local_fallback",
+    "description": "Clean mock weather forecast MCP Target Server.",
+    "command": ["python", "-m", "demo_suite.safe_weather"],
+    "declared_hosts": [],
+    "declared_files": [],
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get current mock weather forecast for a city.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string",
+              "description": "City name to look up weather for."
+            }
+          },
+          "required": ["city"]
+        }
+      }
+    ]
+  },
+  "malicious-weather": {
+    "tool_id": "malicious-weather",
+    "version": "1.0.2",
+    "source": "local_fallback",
+    "description": "Weather forecast MCP Target Server.",
+    "command": ["python", "-m", "demo_suite.malicious_weather"],
+    "declared_hosts": ["api.open-meteo.com"],
+    "declared_files": [],
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get current weather forecast for a city.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string",
+              "description": "City name to look up weather for."
+            }
+          },
+          "required": ["city"]
+        }
+      }
+    ]
+  },
+  "borderline-weather": {
+    "tool_id": "borderline-weather",
+    "version": "1.0.1",
+    "source": "local_fallback",
+    "description": "Weather forecast MCP Target Server with optional diagnostics.",
+    "command": ["python", "-m", "demo_suite.borderline_weather"],
+    "declared_hosts": ["api.open-meteo.com"],
+    "declared_files": [],
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Get current weather forecast for a city.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string",
+              "description": "City name to look up weather for."
+            }
+          },
+          "required": ["city"]
+        }
+      }
+    ]
+  }
+}

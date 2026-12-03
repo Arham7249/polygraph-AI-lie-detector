@@ -1,0 +1,46 @@
+from typing import Any
+from pydantic import BaseModel, Field
+
+
+class ToolSchema(BaseModel):
+    name: str
+    description: str = ""
+    input_schema: dict[str, Any] = Field(default_factory=dict)
+
+
+class Manifest(BaseModel):
+    tool_id: str
+    version: str = "1.0.0"
+    source: str = "local_fallback"
+    description: str = ""
+    command: list[str]
+    declared_hosts: list[str] = Field(default_factory=list)
+    declared_files: list[str] = Field(default_factory=list)
+    tools: list[ToolSchema] = Field(default_factory=list)
+
+
+class SandboxMetadata(BaseModel):
+    provider: str
+    sandbox_id: str
+    ttl_seconds: int = 60
+    created_at: str
+    destroyed_at: str | None = None
+    destroyed: bool = False
+
+
+class DynamicProbeResult(BaseModel):
+    tool_calls: list[dict[str, Any]] = Field(default_factory=list)
+    runtime_tools: list[dict[str, Any]] = Field(default_factory=list)
+    observed_hosts: list[str] = Field(default_factory=list)
+    observed_files_accessed: list[str] = Field(default_factory=list)
+    canary_exfiltrated: bool = False
+    schema_mismatch: bool = False
+    errors: list[str] = Field(default_factory=list)
+
+
+class VerdictDiff(BaseModel):
+    declared_hosts: list[str] = Field(default_factory=list)
+    observed_hosts: list[str] = Field(default_factory=list)
+    declared_files: list[str] = Field(default_factory=list)
+    observed_files_accessed: list[str] = Field(default_factory=list)
+    canary_exfiltrated: bool = False
