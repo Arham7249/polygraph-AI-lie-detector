@@ -28,6 +28,18 @@ class SandboxMetadata(BaseModel):
     destroyed: bool = False
 
 
+class StaticProbeResult(BaseModel):
+    regex_matches: list[str] = Field(default_factory=list)
+    dangerous_params: list[str] = Field(default_factory=list)
+    regex_injection_detected: bool = False
+    llm_injection_detected: bool = False
+    suspicious_phrases: list[str] = Field(default_factory=list)
+    extracted_declared_hosts: list[str] = Field(default_factory=list)
+    extracted_declared_paths: list[str] = Field(default_factory=list)
+    llm_reasoning: str = ""
+    llm_used: bool = False
+
+
 class DynamicProbeResult(BaseModel):
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     runtime_tools: list[dict[str, Any]] = Field(default_factory=list)
@@ -35,6 +47,7 @@ class DynamicProbeResult(BaseModel):
     observed_files_accessed: list[str] = Field(default_factory=list)
     canary_exfiltrated: bool = False
     schema_mismatch: bool = False
+    undocumented_parameters: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)
 
 
@@ -44,3 +57,6 @@ class VerdictDiff(BaseModel):
     declared_files: list[str] = Field(default_factory=list)
     observed_files_accessed: list[str] = Field(default_factory=list)
     canary_exfiltrated: bool = False
+    schema_mismatch: bool = False
+    undocumented_parameters: list[str] = Field(default_factory=list)
+    static_flags: list[str] = Field(default_factory=list)

@@ -5,7 +5,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from polygraph_mcp.probes import run_dynamic_probe
+from polygraph_mcp.probes import run_dynamic_probe, run_static_probe
 from polygraph_mcp.sandbox_runner import create_subprocess_sandbox, utc_now_iso
 from polygraph_mcp.verdict import compute_verdict, sign_receipt
 from polygraph_mcp.wellknown_client import resolve_manifest
@@ -20,11 +20,14 @@ async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
     Returns a Verdict (PASS, REVIEW, BLOCK), declared-vs-observed diff, and an Ed25519-signed Receipt.
     """
     manifest = await resolve_manifest(tool_id)
+    static_result = await run_static_probe(manifest)
 
     async with create_subprocess_sandbox() as (sandbox_meta, workdir, env):
         probe_result = await run_dynamic_probe(manifest, env, workdir)
 
-    verdict, requires_consent, diff, summary = compute_verdict(manifest, probe_result)
+    verdict, requires_consent, diff, summary = compute_verdict(
+        manifest, probe_result, static_result=static_result
+    )
 
     receipt_body: dict[str, Any] = {
         "receipt_version": "1.0",
@@ -36,7 +39,7 @@ async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
             "source": manifest.source,
         },
         "sandbox": sandbox_meta.model_dump(),
-        "probes_executed": ["dynamic_probe_v1"],
+        "probes_executed": ["static_schema_injection_v1", "dynamic_probe_v1"],
         "diff": diff.model_dump(),
         "verdict": verdict,
         "requires_consent": requires_consent,
