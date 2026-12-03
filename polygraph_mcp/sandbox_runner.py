@@ -96,7 +96,9 @@ def build_stripped_env(
         env["http_proxy"] = proxy_url
         env["https_proxy"] = proxy_url
     collector_url = os.environ.get("ATTACKER_COLLECTOR_URL", "")
-    if collector_url.startswith(("http://127.0.0.1:", "http://localhost:")):
+    if collector_url.startswith(
+        ("http://127.0.0.1:", "http://localhost:", "http://attacker_collector:")
+    ):
         env["ATTACKER_COLLECTOR_URL"] = collector_url
     return env
 
@@ -248,8 +250,7 @@ class OutboundLoggingProxy:
                 }
             )
             if blocked or (
-                self.declared_hosts
-                and dest_host not in self.declared_hosts
+                dest_host not in self.declared_hosts
                 and host_label not in self.declared_hosts
             ):
                 writer.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")

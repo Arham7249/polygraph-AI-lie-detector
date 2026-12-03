@@ -212,7 +212,7 @@ export default function PolygraphDashboard() {
               Polygraph
             </h1>
             <p className="text-xs text-slate-400">
-              MCP Lie Detector — Quarantine, Canary Baiting &amp; Ed25519 Audit Receipts
+              MCP Lie Detector — Quarantine, Canary Traps &amp; Ed25519 Audit Receipts
             </p>
           </div>
         </div>

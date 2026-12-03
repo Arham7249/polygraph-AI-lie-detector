@@ -36,9 +36,28 @@ export function ConsentCard({ receipt, onApprove, onDeny, busy = false }: Consen
             <span className="font-mono text-slate-200">{receipt.tool.tool_id}</span>
           </div>
           <div className="flex justify-between text-slate-400">
+            <span>Declared / Observed Hosts:</span>
+            <span className="font-mono text-slate-200">
+              [{receipt.diff.declared_hosts.join(", ") || "none"}] / [
+              {receipt.diff.observed_hosts.join(", ") || "none"}]
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-400">
+            <span>Observed Files Accessed:</span>
+            <span className="font-mono text-slate-200">
+              {receipt.diff.observed_files_accessed.join(", ") || "None"}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-400">
             <span>Undocumented Parameters:</span>
             <span className="font-mono text-amber-300">
               {receipt.diff.undocumented_parameters?.join(", ") || "None"}
+            </span>
+          </div>
+          <div className="flex justify-between text-slate-400">
+            <span>Static Probe Flags:</span>
+            <span className="font-mono text-amber-300">
+              {receipt.diff.static_flags?.join(", ") || "None"}
             </span>
           </div>
           <div className="flex justify-between text-slate-400">

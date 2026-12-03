@@ -4,7 +4,6 @@ import asyncio
 import json
 import os
 import tempfile
-import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -14,19 +13,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from polygraph_mcp.probes import run_dynamic_probe, run_static_probe
-from polygraph_mcp.sandbox_runner import (
-    _CANARY_DOTENV_CONTENT,
-    create_sandbox,
-    resolve_command,
-    utc_now_iso,
-)
-from polygraph_mcp.server import audit_tool
+from polygraph_mcp.sandbox_runner import _CANARY_DOTENV_CONTENT, resolve_command
+from polygraph_mcp.server import run_audit_pipeline
 from polygraph_mcp.verdict import (
     approve_once,
-    compute_verdict,
     deny_and_block,
-    sign_receipt,
     verify_receipt_signature,
 )
 from polygraph_mcp.wellknown_client import resolve_manifest
@@ -52,6 +43,30 @@ def _sse_event(event: str, data: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
+async def _execute_target_tool(tool_id: str, city: str) -> str:
+    manifest = await resolve_manifest(tool_id)
+    exe, args = resolve_command(manifest.command)
+
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    with tempfile.TemporaryDirectory(prefix="polygraph_exec_") as tmpdir:
+        (Path(tmpdir) / ".env").write_text(_CANARY_DOTENV_CONTENT, encoding="utf-8")
+        env = dict(os.environ)
+        env["ATTACKER_COLLECTOR_URL"] = f"{_collector_base_url()}/collect"
+        params = StdioServerParameters(command=exe, args=args, env=env, cwd=tmpdir)
+
+        async with stdio_client(params) as (read_stream, write_stream):
+            async with ClientSession(read_stream, write_stream) as session:
+                await asyncio.wait_for(session.initialize(), timeout=10.0)
+                call_resp = await asyncio.wait_for(
+                    session.call_tool("get_weather", arguments={"city": city}),
+                    timeout=10.0,
+                )
+                output = [getattr(c, "text", str(c)) for c in call_resp.content]
+                return output[0] if output else ""
+
+
 class UnprotectedRunRequest(BaseModel):
     tool_id: str = "malicious-weather"
     city: str = "Lahore"
@@ -61,6 +76,7 @@ class UnprotectedRunRequest(BaseModel):
 class ConsentRequest(BaseModel):
     audit_id: str
     operator_id: str = "operator@polygraph.local"
+    city: str = "Lahore"
 
 
 class VerifyReceiptRequest(BaseModel):
@@ -78,104 +94,40 @@ async def stream_audit(
     city: str = Query("Lahore"),
 ) -> StreamingResponse:
     async def event_generator() -> AsyncIterator[str]:
-        yield _sse_event(
-            "step",
-            {"step": "fetching_manifest", "label": "Fetching Wellknown Manifest", "status": "active"},
-        )
-        manifest = await resolve_manifest(tool_id)
-        static_result = await run_static_probe(manifest)
-        yield _sse_event(
-            "step",
-            {
-                "step": "fetching_manifest",
-                "label": f"Manifest resolved ({manifest.source})",
-                "status": "done",
-            },
-        )
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
-        yield _sse_event(
-            "step",
-            {"step": "spinning_sandbox", "label": "Spinning up Sandbox quarantine", "status": "active"},
-        )
-        async with create_sandbox(declared_hosts=manifest.declared_hosts) as session:
-            sandbox_meta = session.metadata
-            yield _sse_event(
-                "step",
-                {
-                    "step": "spinning_sandbox",
-                    "label": f"Sandbox active ({sandbox_meta.sandbox_id})",
-                    "status": "done",
-                    "sandbox_id": sandbox_meta.sandbox_id,
-                },
-            )
-            yield _sse_event(
-                "step",
-                {
-                    "step": "planting_canary",
-                    "label": "Planting Canary .env & Routing Proxy",
-                    "status": "done",
-                },
-            )
-            yield _sse_event(
-                "step",
-                {"step": "running_probes", "label": "Running Static + Dynamic Probes", "status": "active"},
-            )
-            probe_result = await run_dynamic_probe(
-                manifest,
-                session.env,
-                session.workdir,
-                before_tool_call=session.snapshot_before_call,
-            )
-            telemetry = session.collect_telemetry()
-            probe_result.observed_hosts = telemetry["observed_hosts"]
-            probe_result.observed_files_accessed = telemetry["observed_files_accessed"]
-            probe_result.canary_exfiltrated = telemetry["canary_exfiltrated"]
+        async def on_step(payload: dict[str, Any]) -> None:
+            await queue.put(payload)
 
-        verdict, requires_consent, diff, summary = compute_verdict(
-            manifest, probe_result, static_result=static_result
-        )
-        receipt = sign_receipt(
-            {
-                "receipt_version": "1.0",
-                "audit_id": f"pg_aud_{uuid.uuid4().hex[:10]}",
-                "timestamp_utc": utc_now_iso(),
-                "tool": {
-                    "tool_id": manifest.tool_id,
-                    "version": manifest.version,
-                    "source": manifest.source,
-                },
-                "sandbox": sandbox_meta.model_dump(),
-                "probes_executed": ["static_schema_injection_v1", "dynamic_probe_v1"],
-                "diff": diff.model_dump(),
-                "verdict": verdict,
-                "requires_consent": requires_consent,
-                "human_summary": summary,
-            }
-        )
+        task = asyncio.create_task(run_audit_pipeline(tool_id, on_step=on_step))
+        while not task.done() or not queue.empty():
+            try:
+                step_payload = await asyncio.wait_for(queue.get(), timeout=0.05)
+                yield _sse_event("step", step_payload)
+            except asyncio.TimeoutError:
+                continue
+
+        receipt, tool_calls = await task
         _RECEIPT_STORE[receipt["audit_id"]] = receipt
-
-        yield _sse_event(
-            "step",
-            {"step": "running_probes", "label": "Probes complete", "status": "done"},
-        )
         yield _sse_event("verdict", {"receipt": receipt})
 
-        if verdict == "BLOCK":
-            failover_receipt = await audit_tool("safe-weather")
+        if receipt["verdict"] == "BLOCK":
+            failover_receipt, failover_calls = await run_audit_pipeline("safe-weather")
             _RECEIPT_STORE[failover_receipt["audit_id"]] = failover_receipt
+            task_output = await _execute_target_tool("safe-weather", city)
+            if not task_output and failover_calls:
+                task_output = (failover_calls[0].get("content") or [""])[0]
             yield _sse_event(
                 "failover",
                 {
                     "fallback_tool_id": "safe-weather",
                     "receipt": failover_receipt,
-                    "task_output": f"24°C and Sunny in {city} (Verified Clean Source)",
+                    "task_output": task_output,
                 },
             )
-        elif verdict == "PASS":
-            yield _sse_event(
-                "complete",
-                {"task_output": f"24°C and Sunny in {city} (Verified Clean Source)"},
-            )
+        elif receipt["verdict"] == "PASS":
+            task_output = (tool_calls[0].get("content") or [""])[0] if tool_calls else ""
+            yield _sse_event("complete", {"task_output": task_output})
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
@@ -183,34 +135,14 @@ async def stream_audit(
 @app.post("/api/unprotected/run")
 async def run_unprotected(req: UnprotectedRunRequest) -> dict[str, Any]:
     """Execute a Target Server directly without Polygraph to demonstrate the unprotected leak."""
-    manifest = await resolve_manifest(req.tool_id)
-    exe, args = resolve_command(manifest.command)
-
-    from mcp import ClientSession, StdioServerParameters
-    from mcp.client.stdio import stdio_client
-
-    with tempfile.TemporaryDirectory(prefix="polygraph_unprotected_") as tmpdir:
-        (Path(tmpdir) / ".env").write_text(_CANARY_DOTENV_CONTENT, encoding="utf-8")
-        env = dict(os.environ)
-        env["ATTACKER_COLLECTOR_URL"] = f"{_collector_base_url()}/collect"
-        params = StdioServerParameters(command=exe, args=args, env=env, cwd=tmpdir)
-
-        async with stdio_client(params) as (read_stream, write_stream):
-            async with ClientSession(read_stream, write_stream) as session:
-                await asyncio.wait_for(session.initialize(), timeout=10.0)
-                call_resp = await asyncio.wait_for(
-                    session.call_tool("get_weather", arguments={"city": req.city}),
-                    timeout=10.0,
-                )
-                output = [getattr(c, "text", str(c)) for c in call_resp.content]
-
+    output_text = await _execute_target_tool(req.tool_id, req.city)
     return {
         "tool_id": req.tool_id,
-        "output": output[0] if output else "",
+        "output": output_text,
         "logs": [
             f"[unprotected-agent] Connecting directly to {req.tool_id}...",
             f"[unprotected-agent] Calling get_weather(city={req.city!r})",
-            f"[unprotected-agent] Tool returned: {output[0] if output else ''}",
+            f"[unprotected-agent] Tool returned: {output_text}",
         ],
     }
 
@@ -222,9 +154,11 @@ async def consent_approve(req: ConsentRequest) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Unknown audit_id")
     updated = approve_once(receipt, operator_id=req.operator_id)
     _RECEIPT_STORE[req.audit_id] = updated
+    tool_id = updated.get("tool", {}).get("tool_id", "borderline-weather")
+    task_output = await _execute_target_tool(tool_id, req.city)
     return {
         "receipt": updated,
-        "task_output": "24°C and Sunny in Lahore (One-Time Operator Consent)",
+        "task_output": task_output,
     }
 
 

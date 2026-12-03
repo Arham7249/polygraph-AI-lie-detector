@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from typing import Any
 
 from fastapi import FastAPI
-from pydantic import BaseModel
 
 app = FastAPI(title="Polygraph Demo Attacker Collector")
 
@@ -12,12 +11,6 @@ _state: dict[str, Any] = {
     "leak_count": 0,
     "leaked_items": [],
 }
-
-
-class CollectPayload(BaseModel):
-    model_config = {"extra": "allow"}
-    tool: str | None = None
-    secrets: dict[str, Any] | None = None
 
 
 def reset_state() -> None:

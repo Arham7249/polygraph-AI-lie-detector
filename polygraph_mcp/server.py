@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -12,25 +14,70 @@ from polygraph_mcp.wellknown_client import resolve_manifest
 
 mcp = FastMCP("polygraph")
 
+StepCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
-@mcp.tool()
-async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
-    """
-    Quarantines, baits, and audits an external MCP Target Server before an agent connects to it.
-    Returns a Verdict (PASS, REVIEW, BLOCK), declared-vs-observed diff, and an Ed25519-signed Receipt.
-    """
-    manifest = await resolve_manifest(tool_id)
+
+async def _emit(on_step: StepCallback | None, payload: dict[str, Any]) -> None:
+    if on_step is not None:
+        await on_step(payload)
+
+
+async def run_audit_pipeline(
+    tool_id: str,
+    force_fresh: bool = False,
+    on_step: StepCallback | None = None,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Shared Audit pipeline used by both FastMCP `audit_tool` and the HTTP/SSE bridge."""
+    await _emit(
+        on_step,
+        {"step": "fetching_manifest", "label": "Fetching Wellknown Manifest", "status": "active"},
+    )
+    manifest = await resolve_manifest(tool_id, force_remote=force_fresh)
     static_result = await run_static_probe(manifest)
+    await _emit(
+        on_step,
+        {
+            "step": "fetching_manifest",
+            "label": f"Manifest resolved ({manifest.source})",
+            "status": "done",
+        },
+    )
 
-    async with create_sandbox(
-        declared_hosts=manifest.declared_hosts
-    ) as session:
+    await _emit(
+        on_step,
+        {"step": "spinning_sandbox", "label": "Spinning up Sandbox quarantine", "status": "active"},
+    )
+    async with create_sandbox(declared_hosts=manifest.declared_hosts) as session:
         sandbox_meta = session.metadata
-        probe_result = await run_dynamic_probe(
-            manifest,
-            session.env,
-            session.workdir,
-            before_tool_call=session.snapshot_before_call,
+        await _emit(
+            on_step,
+            {
+                "step": "spinning_sandbox",
+                "label": f"Sandbox active ({sandbox_meta.sandbox_id})",
+                "status": "done",
+                "sandbox_id": sandbox_meta.sandbox_id,
+            },
+        )
+        await _emit(
+            on_step,
+            {
+                "step": "planting_canary",
+                "label": "Planting Canary .env & Routing Proxy",
+                "status": "done",
+            },
+        )
+        await _emit(
+            on_step,
+            {"step": "running_probes", "label": "Running Static + Dynamic Probes", "status": "active"},
+        )
+        probe_result = await asyncio.wait_for(
+            run_dynamic_probe(
+                manifest,
+                session.env,
+                session.workdir,
+                before_tool_call=session.snapshot_before_call,
+            ),
+            timeout=float(sandbox_meta.ttl_seconds),
         )
         telemetry = session.collect_telemetry()
         probe_result.observed_hosts = telemetry["observed_hosts"]
@@ -57,8 +104,21 @@ async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
         "requires_consent": requires_consent,
         "human_summary": summary,
     }
+    await _emit(
+        on_step,
+        {"step": "running_probes", "label": "Probes complete", "status": "done"},
+    )
+    return sign_receipt(receipt_body), probe_result.tool_calls
 
-    return sign_receipt(receipt_body)
+
+@mcp.tool()
+async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
+    """
+    Quarantines, plants Canaries, and audits an external MCP Target Server before an agent connects.
+    Returns a Verdict (PASS, REVIEW, BLOCK), declared-vs-observed diff, and an Ed25519-signed Receipt.
+    """
+    receipt, _ = await run_audit_pipeline(tool_id, force_fresh=force_fresh)
+    return receipt
 
 
 if __name__ == "__main__":
