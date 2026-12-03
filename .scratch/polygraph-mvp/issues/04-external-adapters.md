@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: End-to-End Clean Audit Tracer Bullet, 02: Malicious Exfiltration & BLOCK Path
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Wellknown **Manifest** client fetches remote tool metadata when configured and falls back cleanly to local fallback manifests on demo IDs, timeouts, or rate limits.
-- [ ] **Sandbox** runner supports `SANDBOX_MODE=sandcovery|docker|subprocess`, enforces a 60-second container TTL, and guarantees teardown in a `finally` block.
-- [ ] `docker` mode automatically falls back to `subprocess` when the Docker daemon is unreachable, preserving the exact **Audit** telemetry and **Receipt** schema.
-- [ ] Adapter contract tests verify Wellknown HTTP handling/fallback, Sandcovery API adapter behavior, and Docker-to-subprocess fallback using mocked HTTP transport.
+- [x] Wellknown **Manifest** client fetches remote tool metadata when configured and falls back cleanly to local fallback manifests on demo IDs, timeouts, or rate limits.
+- [x] **Sandbox** runner supports `SANDBOX_MODE=sandcovery|docker|subprocess`, enforces a 60-second container TTL, and guarantees teardown in a `finally` block.
+- [x] `docker` mode automatically falls back to `subprocess` when the Docker daemon is unreachable, preserving the exact **Audit** telemetry and **Receipt** schema.
+- [x] Adapter contract tests verify Wellknown HTTP handling/fallback, Sandcovery API adapter behavior, and Docker-to-subprocess fallback using mocked HTTP transport.

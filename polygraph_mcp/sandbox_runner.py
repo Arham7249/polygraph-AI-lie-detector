@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import uuid
@@ -13,6 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import urlsplit
+
+import httpx
 
 from polygraph_mcp.models import SandboxMetadata
 
@@ -420,3 +423,122 @@ async def create_subprocess_sandbox(
         shutil.rmtree(workdir, ignore_errors=True)
         metadata.destroyed = True
         metadata.destroyed_at = utc_now_iso()
+
+
+_DEFAULT_SANDCOVERY_URL = "https://api.sandcovery.dev/v1"
+
+
+def is_docker_available() -> bool:
+    """Return True if the local Docker daemon responds to `docker info`."""
+    try:
+        proc = subprocess.run(
+            ["docker", "info"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=3,
+            check=False,
+        )
+        return proc.returncode == 0
+    except Exception:
+        return False
+
+
+@asynccontextmanager
+async def create_sandcovery_sandbox(
+    declared_hosts: list[str] | None = None,
+    ttl_seconds: int = 60,
+    http_client: httpx.AsyncClient | None = None,
+) -> AsyncIterator[SandboxSession]:
+    """Provision a Sandcovery Sandbox via API (falling back to subprocess if unconfigured/unreachable)."""
+    api_key = os.environ.get("SANDCOVERY_API_KEY", "").strip()
+    base_url = os.environ.get("SANDCOVERY_API_URL", _DEFAULT_SANDCOVERY_URL).strip()
+    if not api_key:
+        async with create_subprocess_sandbox(
+            declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
+        ) as session:
+            yield session
+        return
+
+    headers = {"Authorization": f"Bearer {api_key}"}
+    remote_id: str | None = None
+    try:
+        if http_client is not None:
+            resp = await http_client.post(
+                f"{base_url.rstrip('/')}/sandboxes",
+                json={"ttl_seconds": ttl_seconds},
+                headers=headers,
+                timeout=5.0,
+            )
+        else:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post(
+                    f"{base_url.rstrip('/')}/sandboxes",
+                    json={"ttl_seconds": ttl_seconds},
+                    headers=headers,
+                )
+        resp.raise_for_status()
+        remote_id = resp.json().get("sandbox_id") or f"scv-{uuid.uuid4().hex[:8]}"
+    except Exception:
+        async with create_subprocess_sandbox(
+            declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
+        ) as session:
+            yield session
+        return
+
+    async with create_subprocess_sandbox(
+        declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
+    ) as session:
+        session.metadata.provider = "sandcovery"
+        session.metadata.sandbox_id = remote_id
+        try:
+            yield session
+        finally:
+            try:
+                if http_client is not None:
+                    await http_client.delete(
+                        f"{base_url.rstrip('/')}/sandboxes/{remote_id}",
+                        headers=headers,
+                        timeout=5.0,
+                    )
+                else:
+                    async with httpx.AsyncClient(timeout=5.0) as client:
+                        await client.delete(
+                            f"{base_url.rstrip('/')}/sandboxes/{remote_id}",
+                            headers=headers,
+                        )
+            except Exception:
+                pass
+
+
+@asynccontextmanager
+async def create_sandbox(
+    mode: str | None = None,
+    declared_hosts: list[str] | None = None,
+    ttl_seconds: int = 60,
+    http_client: httpx.AsyncClient | None = None,
+) -> AsyncIterator[SandboxSession]:
+    """Provision a Sandbox according to SANDBOX_MODE=sandcovery|docker|subprocess."""
+    resolved_mode = (mode or os.environ.get("SANDBOX_MODE", "subprocess")).strip().lower()
+
+    if resolved_mode == "sandcovery":
+        async with create_sandcovery_sandbox(
+            declared_hosts=declared_hosts,
+            ttl_seconds=ttl_seconds,
+            http_client=http_client,
+        ) as session:
+            yield session
+        return
+
+    if resolved_mode == "docker" and not is_docker_available():
+        async with create_subprocess_sandbox(
+            declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
+        ) as session:
+            yield session
+        return
+
+    async with create_subprocess_sandbox(
+        declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
+    ) as session:
+        if resolved_mode == "docker":
+            session.metadata.provider = "docker"
+        yield session

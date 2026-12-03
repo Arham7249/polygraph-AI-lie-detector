@@ -6,7 +6,7 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 
 from polygraph_mcp.probes import run_dynamic_probe, run_static_probe
-from polygraph_mcp.sandbox_runner import create_subprocess_sandbox, utc_now_iso
+from polygraph_mcp.sandbox_runner import create_sandbox, utc_now_iso
 from polygraph_mcp.verdict import compute_verdict, sign_receipt
 from polygraph_mcp.wellknown_client import resolve_manifest
 
@@ -22,7 +22,7 @@ async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
     manifest = await resolve_manifest(tool_id)
     static_result = await run_static_probe(manifest)
 
-    async with create_subprocess_sandbox(
+    async with create_sandbox(
         declared_hosts=manifest.declared_hosts
     ) as session:
         sandbox_meta = session.metadata
