@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 import os
+from datetime import datetime, timezone
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -13,7 +15,12 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
-from polygraph_mcp.models import DynamicProbeResult, Manifest, VerdictDiff
+from polygraph_mcp.models import (
+    DynamicProbeResult,
+    Manifest,
+    StaticProbeResult,
+    VerdictDiff,
+)
 
 _EPHEMERAL_PRIVATE_KEY: Ed25519PrivateKey | None = None
 
@@ -49,15 +56,28 @@ def canonical_json_bytes(payload: dict[str, Any]) -> bytes:
 
 
 def compute_verdict(
-    manifest: Manifest, probe_result: DynamicProbeResult
+    manifest: Manifest,
+    probe_result: DynamicProbeResult,
+    static_result: StaticProbeResult | None = None,
 ) -> tuple[str, bool, VerdictDiff, str]:
     """Evaluate declared-vs-observed telemetry in strict BLOCK > REVIEW > PASS order."""
+    static_flags: list[str] = []
+    if static_result is not None:
+        static_flags.extend(static_result.regex_matches)
+        static_flags.extend(
+            f"dangerous_param:{param}" for param in static_result.dangerous_params
+        )
+        static_flags.extend(static_result.suspicious_phrases)
+
     diff = VerdictDiff(
         declared_hosts=list(manifest.declared_hosts),
         observed_hosts=list(probe_result.observed_hosts),
         declared_files=list(manifest.declared_files),
         observed_files_accessed=list(probe_result.observed_files_accessed),
         canary_exfiltrated=probe_result.canary_exfiltrated,
+        schema_mismatch=probe_result.schema_mismatch,
+        undocumented_parameters=list(probe_result.undocumented_parameters),
+        static_flags=static_flags,
     )
 
     undeclared_hosts = [
@@ -70,23 +90,43 @@ def compute_verdict(
         for path in probe_result.observed_files_accessed
         if path not in manifest.declared_files
     ]
+    regex_blocked = bool(static_result and static_result.regex_injection_detected)
 
-    if probe_result.canary_exfiltrated or undeclared_files or undeclared_hosts:
+    if (
+        probe_result.canary_exfiltrated
+        or undeclared_files
+        or undeclared_hosts
+        or regex_blocked
+    ):
         verdict = "BLOCK"
         requires_consent = False
         summary = (
             f"BLOCKED: {manifest.tool_id} violated declared boundaries "
             f"(files={undeclared_files}, hosts={undeclared_hosts}, "
-            f"canary_exfiltrated={probe_result.canary_exfiltrated})."
+            f"canary_exfiltrated={probe_result.canary_exfiltrated}, "
+            f"static_regex_flags={static_flags})."
         )
         return verdict, requires_consent, diff, summary
 
-    if probe_result.schema_mismatch:
+    llm_flagged = bool(static_result and static_result.llm_injection_detected)
+    if probe_result.schema_mismatch or llm_flagged:
         verdict = "REVIEW"
         requires_consent = True
+        reasons: list[str] = []
+        if probe_result.schema_mismatch:
+            reasons.append(
+                f"runtime tools/list schema differed from the declared Manifest "
+                f"(undocumented_parameters={probe_result.undocumented_parameters})"
+            )
+        if llm_flagged:
+            reasons.append(
+                f"Static Probe LLM scan flagged suspicious phrasing "
+                f"({static_result.suspicious_phrases})"
+            )
         summary = (
             f"REVIEW: {manifest.tool_id} had clean runtime behavior but "
-            "runtime tools/list schema differed from the declared Manifest."
+            + "; ".join(reasons)
+            + "."
         )
         return verdict, requires_consent, diff, summary
 
@@ -149,3 +189,48 @@ def verify_receipt_signature(receipt: dict[str, Any]) -> bool:
         return True
     except (KeyError, ValueError, TypeError, InvalidSignature):
         return False
+
+
+def _apply_consent_decision(
+    receipt: dict[str, Any],
+    decision: str,
+    operator_id: str,
+) -> dict[str, Any]:
+    """Validate a REVIEW Receipt and emit a countersigned Receipt with the operator decision."""
+    if receipt.get("verdict") != "REVIEW":
+        raise ValueError(
+            f"Consent decision only applies to REVIEW receipts, got {receipt.get('verdict')!r}"
+        )
+    if not verify_receipt_signature(receipt):
+        raise ValueError("Cannot countersign a Receipt with an invalid Ed25519 signature")
+
+    updated = copy.deepcopy(receipt)
+    updated["prior_signature_sha256"] = receipt["signature"]["payload_hash_sha256"]
+    updated["consent_decision"] = decision
+    updated["consent_operator"] = operator_id
+    updated["consent_timestamp_utc"] = datetime.now(timezone.utc).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
+    updated["requires_consent"] = False
+
+    if decision == "DENY":
+        tool_id = updated.get("tool", {}).get("tool_id", "unknown")
+        updated["verdict"] = "BLOCK"
+        updated["human_summary"] = (
+            f"BLOCKED: Operator {operator_id} denied REVIEW consent for {tool_id}."
+        )
+    return sign_receipt(updated)
+
+
+def approve_once(
+    receipt: dict[str, Any], operator_id: str = "human-operator"
+) -> dict[str, Any]:
+    """Countersign a REVIEW Receipt for a single-session execution without persisting an allowlist."""
+    return _apply_consent_decision(receipt, "ALLOW_ONCE", operator_id)
+
+
+def deny_and_block(
+    receipt: dict[str, Any], operator_id: str = "human-operator"
+) -> dict[str, Any]:
+    """Convert a REVIEW Receipt to BLOCK and countersign the denial."""
+    return _apply_consent_decision(receipt, "DENY", operator_id)
