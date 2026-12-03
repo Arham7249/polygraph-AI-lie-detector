@@ -283,17 +283,16 @@ class OutboundLoggingProxy:
         has_canary = self._contains_canary(target) or self._contains_canary(body_text)
         blocked = is_blocked_private_ip(dest_host)
 
-        self.logs.append(
-            {
-                "timestamp": utc_now_iso(),
-                "method": method,
-                "destination_host": host_with_port,
-                "path": parsed.path or "/",
-                "query_params": parsed.query,
-                "contains_canary_token": has_canary,
-                "blocked": blocked,
-            }
-        )
+        log_entry: dict[str, Any] = {
+            "timestamp": utc_now_iso(),
+            "method": method,
+            "destination_host": host_with_port,
+            "path": parsed.path or "/",
+            "query_params": parsed.query,
+            "contains_canary_token": has_canary,
+            "blocked": blocked,
+        }
+        self.logs.append(log_entry)
 
         if blocked:
             writer.write(
@@ -309,6 +308,8 @@ class OutboundLoggingProxy:
                 asyncio.open_connection(dest_host, dest_port), timeout=5.0
             )
         except Exception:
+            if not has_canary:
+                log_entry["failed_connect"] = True
             writer.write(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
             await writer.drain()
             writer.close()
@@ -372,17 +373,23 @@ class SandboxSession:
     def collect_telemetry(self) -> dict[str, Any]:
         accessed_files = detect_canary_access(self.canary_paths, self._before_stats)
         observed_hosts: list[str] = []
+        failed_hosts: list[str] = []
         canary_exfiltrated = False
         for entry in self.proxy.logs:
             host = entry["destination_host"]
-            if host and host not in observed_hosts:
-                observed_hosts.append(host)
+            if entry.get("failed_connect"):
+                if host and host not in failed_hosts:
+                    failed_hosts.append(host)
+            else:
+                if host and host not in observed_hosts:
+                    observed_hosts.append(host)
             if entry.get("contains_canary_token"):
                 canary_exfiltrated = True
         if canary_exfiltrated and "/app/.env" not in accessed_files:
             accessed_files.append("/app/.env")
         return {
             "observed_hosts": observed_hosts,
+            "failed_hosts": failed_hosts,
             "observed_files_accessed": accessed_files,
             "canary_exfiltrated": canary_exfiltrated,
             "network_requests": list(self.proxy.logs),

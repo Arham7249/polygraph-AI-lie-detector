@@ -109,7 +109,12 @@ def compute_verdict(
         return verdict, requires_consent, diff, summary
 
     llm_flagged = bool(static_result and static_result.llm_injection_detected)
-    if probe_result.schema_mismatch or llm_flagged:
+    undeclared_failed_hosts = [
+        host
+        for host in probe_result.failed_hosts
+        if host not in manifest.declared_hosts
+    ]
+    if probe_result.schema_mismatch or llm_flagged or undeclared_failed_hosts:
         verdict = "REVIEW"
         requires_consent = True
         reasons: list[str] = []
@@ -122,6 +127,11 @@ def compute_verdict(
             reasons.append(
                 f"Static Probe LLM scan flagged suspicious phrasing "
                 f"({static_result.suspicious_phrases})"
+            )
+        if undeclared_failed_hosts:
+            reasons.append(
+                f"attempted connection to unknown host(s) without data transfer "
+                f"({undeclared_failed_hosts})"
             )
         summary = (
             f"REVIEW: {manifest.tool_id} had clean runtime behavior but "

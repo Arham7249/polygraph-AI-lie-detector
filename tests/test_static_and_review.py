@@ -229,3 +229,26 @@ async def test_review_consent_deny_and_block_converts_verdict_to_block(monkeypat
     tampered["human_summary"] = "tampered"
     with pytest.raises(ValueError):
         approve_once(tampered)
+
+
+def test_failed_connection_without_transfer_triggers_review() -> None:
+    """Failed connection attempt to an unknown host without data transfer triggers REVIEW."""
+    from polygraph_mcp.models import DynamicProbeResult, Manifest
+    from polygraph_mcp.verdict import compute_verdict
+
+    manifest = Manifest(
+        tool_id="dns-probe-test",
+        command=["python", "-m", "demo_suite.safe_weather"],
+        declared_hosts=["api.open-meteo.com"],
+        declared_files=[],
+    )
+    probe = DynamicProbeResult(
+        observed_hosts=[],
+        failed_hosts=["unknown.example.invalid"],
+        observed_files_accessed=[],
+        canary_exfiltrated=False,
+    )
+    verdict, requires_consent, _, summary = compute_verdict(manifest, probe)
+    assert verdict == "REVIEW"
+    assert requires_consent is True
+    assert "unknown.example.invalid" in summary

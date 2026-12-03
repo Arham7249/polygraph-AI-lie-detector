@@ -157,43 +157,26 @@ export default function PolygraphDashboard() {
     setRunning(false);
   };
 
-  const handleApproveOnce = async () => {
+  const handleConsentDecision = async (action: "approve" | "deny") => {
     if (!receipt) return;
     setConsentBusy(true);
     try {
-      const resp = await fetch(`${API_BASE}/api/consent/approve`, {
+      const resp = await fetch(`${API_BASE}/api/consent/${action}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ audit_id: receipt.audit_id, operator_id: "judge@demo" }),
       });
       const data = await resp.json();
       setReceipt(data.receipt);
-      setFailoverOutput(data.task_output);
-      setProtectedLogs((prev) => [
-        ...prev,
-        `[consent] ALLOW_ONCE countersigned -> ${data.task_output}`,
-      ]);
-      setShowConsent(false);
-    } finally {
-      setConsentBusy(false);
-    }
-  };
-
-  const handleDeny = async () => {
-    if (!receipt) return;
-    setConsentBusy(true);
-    try {
-      const resp = await fetch(`${API_BASE}/api/consent/deny`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audit_id: receipt.audit_id, operator_id: "judge@demo" }),
-      });
-      const data = await resp.json();
-      setReceipt(data.receipt);
-      setProtectedLogs((prev) => [
-        ...prev,
-        `[consent] BLOCKED by human operator.`,
-      ]);
+      if (action === "approve") {
+        setFailoverOutput(data.task_output);
+        setProtectedLogs((prev) => [
+          ...prev,
+          `[consent] ALLOW_ONCE countersigned -> ${data.task_output}`,
+        ]);
+      } else {
+        setProtectedLogs((prev) => [...prev, `[consent] BLOCKED by human operator.`]);
+      }
       setShowConsent(false);
     } finally {
       setConsentBusy(false);
@@ -405,8 +388,8 @@ export default function PolygraphDashboard() {
       {showConsent && receipt && (
         <ConsentCard
           receipt={receipt}
-          onApprove={handleApproveOnce}
-          onDeny={handleDeny}
+          onApprove={() => handleConsentDecision("approve")}
+          onDeny={() => handleConsentDecision("deny")}
           busy={consentBusy}
         />
       )}

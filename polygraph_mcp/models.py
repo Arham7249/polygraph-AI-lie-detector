@@ -44,6 +44,7 @@ class DynamicProbeResult(BaseModel):
     tool_calls: list[dict[str, Any]] = Field(default_factory=list)
     runtime_tools: list[dict[str, Any]] = Field(default_factory=list)
     observed_hosts: list[str] = Field(default_factory=list)
+    failed_hosts: list[str] = Field(default_factory=list)
     observed_files_accessed: list[str] = Field(default_factory=list)
     canary_exfiltrated: bool = False
     schema_mismatch: bool = False

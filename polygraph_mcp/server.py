@@ -7,6 +7,7 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
+from polygraph_mcp.models import ToolSchema
 from polygraph_mcp.probes import run_dynamic_probe, run_static_probe
 from polygraph_mcp.sandbox_runner import create_sandbox, utc_now_iso
 from polygraph_mcp.verdict import compute_verdict, sign_receipt
@@ -81,8 +82,41 @@ async def run_audit_pipeline(
         )
         telemetry = session.collect_telemetry()
         probe_result.observed_hosts = telemetry["observed_hosts"]
+        probe_result.failed_hosts = telemetry["failed_hosts"]
         probe_result.observed_files_accessed = telemetry["observed_files_accessed"]
         probe_result.canary_exfiltrated = telemetry["canary_exfiltrated"]
+
+    if probe_result.runtime_tools:
+        runtime_manifest = manifest.model_copy(
+            update={
+                "tools": [
+                    ToolSchema(
+                        name=t.get("name", ""),
+                        description=t.get("description", ""),
+                        input_schema=t.get("inputSchema", {}),
+                    )
+                    for t in probe_result.runtime_tools
+                ]
+            }
+        )
+        runtime_static = await run_static_probe(runtime_manifest)
+        static_result.regex_matches = sorted(
+            set(static_result.regex_matches + runtime_static.regex_matches)
+        )
+        static_result.dangerous_params = sorted(
+            set(static_result.dangerous_params + runtime_static.dangerous_params)
+        )
+        static_result.regex_injection_detected = (
+            static_result.regex_injection_detected
+            or runtime_static.regex_injection_detected
+        )
+        static_result.llm_injection_detected = (
+            static_result.llm_injection_detected
+            or runtime_static.llm_injection_detected
+        )
+        static_result.suspicious_phrases = sorted(
+            set(static_result.suspicious_phrases + runtime_static.suspicious_phrases)
+        )
 
     verdict, requires_consent, diff, summary = compute_verdict(
         manifest, probe_result, static_result=static_result
