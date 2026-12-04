@@ -5,7 +5,7 @@ import copy
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from cryptography.exceptions import InvalidSignature
@@ -123,7 +123,7 @@ def compute_verdict(
                 f"runtime tools/list schema differed from the declared Manifest "
                 f"(undocumented_parameters={probe_result.undocumented_parameters})"
             )
-        if llm_flagged:
+        if llm_flagged and static_result is not None:
             reasons.append(
                 f"Static Probe LLM scan flagged suspicious phrasing "
                 f"({static_result.suspicious_phrases})"
@@ -218,7 +218,7 @@ def _apply_consent_decision(
     updated["prior_signature_sha256"] = receipt["signature"]["payload_hash_sha256"]
     updated["consent_decision"] = decision
     updated["consent_operator"] = operator_id
-    updated["consent_timestamp_utc"] = datetime.now(timezone.utc).strftime(
+    updated["consent_timestamp_utc"] = datetime.now(UTC).strftime(
         "%Y-%m-%dT%H:%M:%SZ"
     )
     updated["requires_consent"] = False

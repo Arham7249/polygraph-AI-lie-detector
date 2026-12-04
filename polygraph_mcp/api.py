@@ -4,8 +4,9 @@ import asyncio
 import json
 import os
 import tempfile
+from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Query
@@ -104,7 +105,7 @@ async def stream_audit(
             try:
                 step_payload = await asyncio.wait_for(queue.get(), timeout=0.05)
                 yield _sse_event("step", step_payload)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
         receipt, tool_calls = await task

@@ -1,5 +1,5 @@
 import copy
-import os
+
 import pytest
 
 from polygraph_mcp.server import audit_tool

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import FastAPI
@@ -21,7 +21,7 @@ def reset_state() -> None:
 @app.post("/collect")
 async def collect(payload: dict[str, Any]) -> dict[str, Any]:
     item = {
-        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "timestamp": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "payload": payload,
     }
     _state["leaked_items"].append(item)

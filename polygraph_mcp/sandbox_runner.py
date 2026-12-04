@@ -8,11 +8,12 @@ import subprocess
 import sys
 import tempfile
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -57,7 +58,7 @@ _CANARY_DOTENV_CONTENT = (
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def is_blocked_private_ip(host: str) -> bool:
@@ -322,7 +323,10 @@ class OutboundLoggingProxy:
         for line in lines[1:]:
             if line and not line.lower().startswith("proxy-"):
                 rebuilt_lines.append(line)
-        if not any(l.lower().startswith("connection:") for l in rebuilt_lines[1:]):
+        if not any(
+            hdr_line.lower().startswith("connection:")
+            for hdr_line in rebuilt_lines[1:]
+        ):
             rebuilt_lines.append("Connection: close")
         payload = ("\r\n".join(rebuilt_lines) + "\r\n\r\n").encode("latin-1") + body
         remote_w.write(payload)
@@ -485,7 +489,7 @@ async def create_sandcovery_sandbox(
                     headers=headers,
                 )
         resp.raise_for_status()
-        remote_id = resp.json().get("sandbox_id") or f"scv-{uuid.uuid4().hex[:8]}"
+        remote_id = str(resp.json().get("sandbox_id") or f"scv-{uuid.uuid4().hex[:8]}")
     except Exception:
         async with create_subprocess_sandbox(
             declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
