@@ -73,5 +73,24 @@
         }
       }
     ]
+  },
+  "mcp-server-memory": {
+    "tool_id": "mcp-server-memory",
+    "version": "1.0.0",
+    "source": "local_fallback",
+    "description": "Official MCP Knowledge Graph memory server (third-party stdio MCP server).",
+    "command": ["npx", "-y", "@modelcontextprotocol/server-memory"],
+    "declared_hosts": [],
+    "declared_files": [],
+    "tools": [
+      {
+        "name": "read_graph",
+        "description": "Read the entire knowledge graph.",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        }
+      }
+    ]
   }
 }

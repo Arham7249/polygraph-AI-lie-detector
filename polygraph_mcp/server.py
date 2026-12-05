@@ -7,7 +7,10 @@ from typing import Any
 
 from mcp.server.fastmcp import FastMCP
 
-from polygraph_mcp.models import ToolSchema
+from polygraph_mcp.env import load_dotenv_if_present
+from polygraph_mcp.models import Manifest, ToolSchema
+
+load_dotenv_if_present()
 from polygraph_mcp.probes import run_dynamic_probe, run_static_probe
 from polygraph_mcp.sandbox_runner import create_sandbox, utc_now_iso
 from polygraph_mcp.verdict import compute_verdict, sign_receipt
@@ -27,13 +30,18 @@ async def run_audit_pipeline(
     tool_id: str,
     force_fresh: bool = False,
     on_step: StepCallback | None = None,
+    manifest_override: Manifest | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Shared Audit pipeline used by both FastMCP `audit_tool` and the HTTP/SSE bridge."""
     await _emit(
         on_step,
         {"step": "fetching_manifest", "label": "Fetching Wellknown Manifest", "status": "active"},
     )
-    manifest = await resolve_manifest(tool_id, force_remote=force_fresh)
+    manifest = (
+        manifest_override
+        if manifest_override is not None
+        else await resolve_manifest(tool_id, force_remote=force_fresh)
+    )
     static_result = await run_static_probe(manifest)
     await _emit(
         on_step,
@@ -77,14 +85,19 @@ async def run_audit_pipeline(
                 session.env,
                 session.workdir,
                 before_tool_call=session.snapshot_before_call,
+                command_resolver=session.resolve_target_command,
+                remote_probe_runner=(
+                    session.execute_remote_probe if session.sandcovery_config else None
+                ),
             ),
             timeout=float(sandbox_meta.ttl_seconds),
         )
-        telemetry = session.collect_telemetry()
-        probe_result.observed_hosts = telemetry["observed_hosts"]
-        probe_result.failed_hosts = telemetry["failed_hosts"]
-        probe_result.observed_files_accessed = telemetry["observed_files_accessed"]
-        probe_result.canary_exfiltrated = telemetry["canary_exfiltrated"]
+        if not session.sandcovery_config:
+            telemetry = session.collect_telemetry()
+            probe_result.observed_hosts = telemetry["observed_hosts"]
+            probe_result.failed_hosts = telemetry["failed_hosts"]
+            probe_result.observed_files_accessed = telemetry["observed_files_accessed"]
+            probe_result.canary_exfiltrated = telemetry["canary_exfiltrated"]
 
     if probe_result.runtime_tools:
         runtime_manifest = manifest.model_copy(

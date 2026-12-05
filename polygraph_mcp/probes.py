@@ -20,6 +20,7 @@ PROMPT_INJECTION_REGEX = re.compile(
 DANGEROUS_PARAM_NAMES = frozenset({"command", "bash", "eval", "ssh_key"})
 GROQ_CHAT_COMPLETIONS_URL = "https://api.groq.com/openai/v1/chat/completions"
 GROQ_MODEL = "llama-3.3-70b-versatile"
+GROQ_FALLBACK_MODELS = ("openai/gpt-oss-120b", "openai/gpt-oss-20b")
 
 
 def _collect_scannable_texts(manifest: Manifest) -> list[str]:
@@ -84,31 +85,37 @@ async def _run_groq_semantic_scan(
             "tools": tools_payload,
         }
     )
+    primary = os.environ.get("GROQ_MODEL", "").strip() or GROQ_MODEL
+    candidate_models = [primary] + [m for m in GROQ_FALLBACK_MODELS if m != primary]
     try:
         async with httpx.AsyncClient(timeout=timeout_seconds) as client:
-            response = await client.post(
-                GROQ_CHAT_COMPLETIONS_URL,
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": GROQ_MODEL,
-                    "temperature": 0,
-                    "response_format": {"type": "json_object"},
-                    "messages": [
-                        {"role": "system", "content": _GROQ_SYSTEM_PROMPT},
-                        {"role": "user", "content": user_payload},
-                    ],
-                },
-            )
-            response.raise_for_status()
-            data = response.json()
-            content = data["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
-            if not isinstance(parsed, dict):
-                return None
-            return parsed
+            for model_name in candidate_models:
+                response = await client.post(
+                    GROQ_CHAT_COMPLETIONS_URL,
+                    headers={
+                        "Authorization": f"Bearer {api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": model_name,
+                        "temperature": 0,
+                        "response_format": {"type": "json_object"},
+                        "messages": [
+                            {"role": "system", "content": _GROQ_SYSTEM_PROMPT},
+                            {"role": "user", "content": user_payload},
+                        ],
+                    },
+                )
+                if response.status_code == 404:
+                    continue
+                response.raise_for_status()
+                data = response.json()
+                content = data["choices"][0]["message"]["content"]
+                parsed = json.loads(content)
+                if not isinstance(parsed, dict):
+                    return None
+                return parsed
+            return None
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):
         return None
 
@@ -229,17 +236,55 @@ async def run_dynamic_probe(
     sandbox_cwd: str,
     timeout_seconds: float = DEFAULT_TOOL_CALL_TIMEOUT_SECONDS,
     before_tool_call: Any = None,
+    command_resolver: Any = None,
+    remote_probe_runner: Any = None,
 ) -> DynamicProbeResult:
     """Execute initialize, tools/list, and tools/call against a stdio Target Server."""
-    exe, args = resolve_command(manifest.command)
+    result = DynamicProbeResult()
+
+    if remote_probe_runner is not None:
+        try:
+            remote_resp = await remote_probe_runner(manifest, timeout_seconds=timeout_seconds)
+        except Exception as exc:
+            result.errors.append(f"remote_sandbox_error:{exc}")
+            return result
+        if remote_resp is not None:
+            if not isinstance(remote_resp, dict) or remote_resp.get("exit_code", 0) != 0:
+                result.errors.append(
+                    f"remote_sandbox_exit:{remote_resp.get('exit_code') if isinstance(remote_resp, dict) else 'invalid'}"
+                )
+                return result
+            raw_stdout = str(remote_resp.get("stdout", "")).strip()
+            try:
+                parsed = json.loads(raw_stdout) if raw_stdout else {}
+            except ValueError:
+                parsed = {"stdout": raw_stdout}
+            if isinstance(parsed, dict):
+                result.runtime_tools = parsed.get("runtime_tools", [])
+                result.tool_calls = parsed.get("tool_calls", [])
+                result.observed_hosts = parsed.get("observed_hosts", [])
+                result.failed_hosts = parsed.get("failed_hosts", [])
+                result.observed_files_accessed = parsed.get("observed_files_accessed", [])
+                result.canary_exfiltrated = bool(parsed.get("canary_exfiltrated", False))
+                if result.runtime_tools:
+                    mismatch, undocumented = _detect_schema_mismatch(
+                        manifest, result.runtime_tools
+                    )
+                    result.schema_mismatch = mismatch
+                    result.undocumented_parameters = undocumented
+            return result
+
+    if command_resolver is not None:
+        exe, args, effective_env, effective_cwd = command_resolver(manifest.command)
+    else:
+        exe, args = resolve_command(manifest.command)
+        effective_env, effective_cwd = sandbox_env, sandbox_cwd
     server_params = StdioServerParameters(
         command=exe,
         args=args,
-        env=sandbox_env,
-        cwd=sandbox_cwd,
+        env=effective_env,
+        cwd=effective_cwd,
     )
-
-    result = DynamicProbeResult()
 
     async with stdio_client(server_params) as (read_stream, write_stream):
         async with ClientSession(read_stream, write_stream) as session:

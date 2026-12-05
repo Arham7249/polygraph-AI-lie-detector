@@ -2,7 +2,61 @@
 @tailwind components;
 @tailwind utilities;
 
+:root {
+  --pg-canvas: #001412;
+  --pg-surface: #00211d;
+  --pg-active: #004b49;
+  --pg-cta: #00a693;
+  --pg-accent: #66cabe;
+  --pg-muted: #99dbd4;
+}
+
 body {
-  background-color: #020617;
-  color: #f1f5f9;
+  background-color: var(--pg-canvas);
+  color: #ffffff;
+}
+
+@keyframes pg-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes pg-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-8px);
+  }
+}
+
+@keyframes pg-heartbeat {
+  0%,
+  100% {
+    opacity: 0.85;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.03);
+  }
+}
+
+.animate-pg-fade-up {
+  animation: pg-fade-up 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-pg-float {
+  animation: pg-float 6s ease-in-out infinite;
+}
+
+.animate-pg-heartbeat {
+  animation: pg-heartbeat 3.2s ease-in-out infinite;
 }

@@ -11,20 +11,20 @@ interface TerminalLogProps {
 export function TerminalLog({ title, lines, accent = "slate" }: TerminalLogProps) {
   const borderColor =
     accent === "red"
-      ? "border-red-500/40"
+      ? "border-red-500/35"
       : accent === "emerald"
-        ? "border-emerald-500/40"
-        : "border-slate-800";
+        ? "border-[#004B49]"
+        : "border-[#00211D]";
 
   return (
-    <div className={`rounded-lg border ${borderColor} bg-slate-950/90 font-mono text-xs`}>
-      <div className="flex items-center justify-between border-b border-slate-800 px-3 py-1.5 text-slate-400">
+    <div className={`rounded-[16px] border ${borderColor} bg-[#001412] font-mono text-xs`}>
+      <div className="flex items-center justify-between border-b border-[#00211D] px-3.5 py-2 text-[#99DBD4]">
         <span>{title}</span>
-        <span className="text-[10px] uppercase tracking-wider text-slate-500">stdout</span>
+        <span className="text-[10px] uppercase tracking-wider text-[#66CABE]">stdout</span>
       </div>
-      <div className="max-h-44 overflow-y-auto p-3 space-y-1">
+      <div className="max-h-44 space-y-1 overflow-y-auto p-3.5">
         {lines.length === 0 ? (
-          <div className="text-slate-600 italic">Waiting for execution...</div>
+          <div className="italic text-[#66CABE]/60">Waiting for execution...</div>
         ) : (
           lines.map((line, idx) => (
             <div
@@ -33,8 +33,8 @@ export function TerminalLog({ title, lines, accent = "slate" }: TerminalLogProps
                 line.includes("BLOCK") || line.includes("EXFILTRAT")
                   ? "text-red-400"
                   : line.includes("PASS") || line.includes("Verified")
-                    ? "text-emerald-400"
-                    : "text-slate-300"
+                    ? "text-[#00A693]"
+                    : "text-white/90"
               }
             >
               {line}

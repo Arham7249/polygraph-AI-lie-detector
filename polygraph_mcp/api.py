@@ -11,16 +11,20 @@ import httpx
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, field_validator
 
+from polygraph_mcp.env import load_dotenv_if_present
+from polygraph_mcp.models import Manifest
 from polygraph_mcp.sandbox_runner import _CANARY_DOTENV_CONTENT, resolve_command
+
+load_dotenv_if_present()
 from polygraph_mcp.server import run_audit_pipeline
 from polygraph_mcp.verdict import (
     approve_once,
     deny_and_block,
     verify_receipt_signature,
 )
-from polygraph_mcp.wellknown_client import resolve_manifest
+from polygraph_mcp.wellknown_client import load_fallback_manifests, resolve_manifest
 
 app = FastAPI(title="Polygraph HTTP/SSE Bridge")
 app.add_middleware(
@@ -83,23 +87,50 @@ class VerifyReceiptRequest(BaseModel):
     receipt: dict[str, Any]
 
 
-@app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok"}
+class CustomAuditRequest(BaseModel):
+    tool_id: str = Field(min_length=1, max_length=80)
+    command: list[str] = Field(min_length=1, max_length=16)
+    declared_hosts: list[str] = Field(default_factory=list, max_length=32)
+    declared_files: list[str] = Field(default_factory=list, max_length=32)
+    description: str = Field(default="", max_length=500)
+    city: str = "Lahore"
+
+    @field_validator("tool_id")
+    @classmethod
+    def _validate_tool_id(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("tool_id must not be blank")
+        return cleaned
+
+    @field_validator("command")
+    @classmethod
+    def _validate_command(cls, value: list[str]) -> list[str]:
+        cleaned = [part.strip() for part in value]
+        if not cleaned or not cleaned[0]:
+            raise ValueError("command[0] executable must not be empty")
+        return cleaned
 
 
-@app.get("/api/audit/stream")
-async def stream_audit(
-    tool_id: str = Query(...),
-    city: str = Query("Lahore"),
+def _stream_audit_events(
+    tool_id: str,
+    city: str = "Lahore",
+    manifest_override: Manifest | None = None,
+    allow_failover: bool = True,
 ) -> StreamingResponse:
+    """Shared SSE generator for both preset and custom Target Server audits."""
+
     async def event_generator() -> AsyncIterator[str]:
         queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
 
         async def on_step(payload: dict[str, Any]) -> None:
             await queue.put(payload)
 
-        task = asyncio.create_task(run_audit_pipeline(tool_id, on_step=on_step))
+        task = asyncio.create_task(
+            run_audit_pipeline(
+                tool_id, on_step=on_step, manifest_override=manifest_override
+            )
+        )
         while not task.done() or not queue.empty():
             try:
                 step_payload = await asyncio.wait_for(queue.get(), timeout=0.05)
@@ -111,7 +142,7 @@ async def stream_audit(
         _RECEIPT_STORE[receipt["audit_id"]] = receipt
         yield _sse_event("verdict", {"receipt": receipt})
 
-        if receipt["verdict"] == "BLOCK":
+        if receipt["verdict"] == "BLOCK" and allow_failover:
             failover_receipt, failover_calls = await run_audit_pipeline("safe-weather")
             _RECEIPT_STORE[failover_receipt["audit_id"]] = failover_receipt
             task_output = await _execute_target_tool("safe-weather", city)
@@ -130,6 +161,62 @@ async def stream_audit(
             yield _sse_event("complete", {"task_output": task_output})
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")
+
+
+@app.get("/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.get("/api/tools")
+async def list_tools() -> dict[str, list[dict[str, Any]]]:
+    manifests = load_fallback_manifests()
+    return {
+        "tools": [
+            {
+                "tool_id": m.tool_id,
+                "version": m.version,
+                "description": m.description,
+                "declared_hosts": list(m.declared_hosts),
+                "declared_files": list(m.declared_files),
+                "tools": [t.model_dump() for t in m.tools],
+            }
+            for m in manifests.values()
+        ]
+    }
+
+
+@app.get("/api/receipts")
+async def list_receipts() -> dict[str, list[dict[str, Any]]]:
+    return {"receipts": list(reversed(list(_RECEIPT_STORE.values())))}
+
+
+@app.get("/api/audit/stream")
+async def stream_audit(
+    tool_id: str = Query(...),
+    city: str = Query("Lahore"),
+) -> StreamingResponse:
+    return _stream_audit_events(tool_id=tool_id, city=city, allow_failover=True)
+
+
+@app.post("/api/audit/custom/stream")
+async def stream_custom_audit(req: CustomAuditRequest) -> StreamingResponse:
+    manifest = Manifest(
+        tool_id=req.tool_id,
+        version="custom",
+        source="custom_input",
+        description=req.description,
+        command=req.command,
+        declared_hosts=req.declared_hosts,
+        declared_files=req.declared_files,
+        tools=[],
+    )
+    return _stream_audit_events(
+        tool_id=req.tool_id,
+        city=req.city,
+        manifest_override=manifest,
+        allow_failover=False,
+    )
 
 
 @app.post("/api/unprotected/run")

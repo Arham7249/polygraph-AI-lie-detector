@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import { CheckCircle2, ShieldAlert, FileCheck2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, CheckCircle2, Copy, FileCheck2, Pencil, RotateCcw, ShieldAlert } from "lucide-react";
 
 export interface AuditReceipt {
   receipt_version: string;
@@ -36,62 +36,147 @@ export interface AuditReceipt {
 interface ReceiptInspectorProps {
   receipt: AuditReceipt;
   apiBaseUrl: string;
+  allowTamperLab?: boolean;
 }
 
-export function ReceiptInspector({ receipt, apiBaseUrl }: ReceiptInspectorProps) {
+export function ReceiptInspector({
+  receipt,
+  apiBaseUrl,
+  allowTamperLab = false,
+}: ReceiptInspectorProps) {
   const [verified, setVerified] = useState<boolean | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [editMode, setEditMode] = useState(false);
+  const [rawJson, setRawJson] = useState(() => JSON.stringify(receipt, null, 2));
+  const [parseError, setParseError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setRawJson(JSON.stringify(receipt, null, 2));
+    setVerified(null);
+    setParseError(null);
+    setEditMode(false);
+  }, [receipt]);
 
   const handleVerify = async () => {
     setVerifying(true);
+    setParseError(null);
     try {
+      const payloadToVerify = editMode ? JSON.parse(rawJson) : receipt;
       const resp = await fetch(`${apiBaseUrl}/api/receipt/verify`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ receipt }),
+        body: JSON.stringify({ receipt: payloadToVerify }),
       });
       const data = await resp.json();
       setVerified(Boolean(data.valid));
-    } catch {
+    } catch (err) {
+      setParseError(err instanceof Error ? err.message : "Invalid JSON");
       setVerified(false);
     } finally {
       setVerifying(false);
     }
   };
 
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(editMode ? rawJson : JSON.stringify(receipt, null, 2));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
+
   return (
-    <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-4 space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-sm font-semibold text-slate-200">
-          <FileCheck2 className="h-4 w-4 text-sky-400" />
+    <div className="rounded-[24px] bg-[#00211D] p-6 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 text-sm font-semibold text-white">
+          <FileCheck2 className="h-4 w-4 text-[#66CABE]" />
           <span>Signed JSON Audit Receipt</span>
-          <span className="rounded bg-slate-800 px-2 py-0.5 font-mono text-xs text-slate-400">
+          <span className="rounded-[6px] bg-[#001412] px-2.5 py-1 font-mono text-[11px] font-medium text-[#99DBD4]">
             {receipt.audit_id}
           </span>
         </div>
-        <button
-          onClick={handleVerify}
-          disabled={verifying}
-          className="inline-flex items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/10 px-3 py-1 text-xs font-medium text-sky-300 hover:bg-sky-500/20 disabled:opacity-50"
-        >
-          {verified === true ? (
-            <>
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="text-emerald-300">Ed25519 Signature Valid</span>
-            </>
-          ) : verified === false ? (
-            <>
-              <ShieldAlert className="h-3.5 w-3.5 text-red-400" />
-              <span className="text-red-300">Signature Invalid</span>
-            </>
-          ) : (
-            <span>{verifying ? "Verifying..." : "Verify Signature"}</span>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {allowTamperLab && (
+            <button
+              onClick={() => {
+                if (editMode) {
+                  setRawJson(JSON.stringify(receipt, null, 2));
+                }
+                setEditMode((v) => !v);
+                setVerified(null);
+                setParseError(null);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-xs font-medium transition-colors ${
+                editMode
+                  ? "border border-amber-500/40 bg-amber-950/60 text-amber-300"
+                  : "bg-[#004B49] text-[#99DBD4] hover:text-white"
+              }`}
+            >
+              {editMode ? <RotateCcw className="h-3.5 w-3.5" /> : <Pencil className="h-3.5 w-3.5" />}
+              <span>{editMode ? "Reset JSON" : "Edit JSON (Test Tamper)"}</span>
+            </button>
           )}
-        </button>
+
+          <button
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#004B49] px-3 py-1.5 text-xs font-medium text-[#99DBD4] hover:text-white"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-[#00A693]" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+
+          <button
+            onClick={handleVerify}
+            disabled={verifying}
+            className="inline-flex items-center gap-1.5 rounded-[6px] bg-[#00A693] px-3.5 py-1.5 text-xs font-semibold text-[#001412] hover:bg-[#66CABE] disabled:opacity-50"
+          >
+            {verified === true ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Ed25519 Signature Valid</span>
+              </>
+            ) : verified === false ? (
+              <>
+                <ShieldAlert className="h-3.5 w-3.5 text-red-900" />
+                <span className="text-red-950">Signature Invalid</span>
+              </>
+            ) : (
+              <span>{verifying ? "Verifying..." : "Verify Signature"}</span>
+            )}
+          </button>
+        </div>
       </div>
-      <pre className="max-h-56 overflow-auto rounded bg-slate-950 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
-        {JSON.stringify(receipt, null, 2)}
-      </pre>
+
+      {parseError && (
+        <div className="rounded-[12px] border border-red-500/40 bg-red-950/60 px-3 py-2 font-mono text-xs text-red-300">
+          JSON parse error: {parseError}
+        </div>
+      )}
+
+      {editMode ? (
+        <textarea
+          value={rawJson}
+          onChange={(e) => {
+            setRawJson(e.target.value);
+            setVerified(null);
+            setParseError(null);
+          }}
+          rows={12}
+          className="w-full rounded-[16px] border border-[#00A693] bg-[#001412] p-4 font-mono text-[11px] leading-relaxed text-white focus:outline-none"
+        />
+      ) : (
+        <pre className="max-h-60 overflow-auto rounded-[16px] bg-[#001412] p-4 font-mono text-[11px] leading-relaxed text-[#99DBD4]">
+          {JSON.stringify(receipt, null, 2)}
+        </pre>
+      )}
     </div>
   );
 }

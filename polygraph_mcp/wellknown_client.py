@@ -46,7 +46,7 @@ async def resolve_manifest(
     """Resolve a Target Server Manifest from Wellknown API or local fallback."""
     manifests = load_fallback_manifests()
     api_key = os.environ.get("WELLKNOWN_API_KEY", "").strip()
-    base_url = os.environ.get("WELLKNOWN_API_URL", _DEFAULT_WELLKNOWN_URL).strip()
+    base_url = os.environ.get("WELLKNOWN_API_URL", "").strip() or _DEFAULT_WELLKNOWN_URL
 
     is_demo_id = tool_id in manifests
     if api_key and (force_remote or not is_demo_id):

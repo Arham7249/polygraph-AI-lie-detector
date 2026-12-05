@@ -114,7 +114,12 @@ def compute_verdict(
         for host in probe_result.failed_hosts
         if host not in manifest.declared_hosts
     ]
-    if probe_result.schema_mismatch or llm_flagged or undeclared_failed_hosts:
+    if (
+        probe_result.schema_mismatch
+        or llm_flagged
+        or undeclared_failed_hosts
+        or probe_result.errors
+    ):
         verdict = "REVIEW"
         requires_consent = True
         reasons: list[str] = []
@@ -132,6 +137,10 @@ def compute_verdict(
             reasons.append(
                 f"attempted connection to unknown host(s) without data transfer "
                 f"({undeclared_failed_hosts})"
+            )
+        if probe_result.errors:
+            reasons.append(
+                f"Sandbox probe execution reported errors ({probe_result.errors})"
             )
         summary = (
             f"REVIEW: {manifest.tool_id} had clean runtime behavior but "

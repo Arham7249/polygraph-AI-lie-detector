@@ -182,8 +182,8 @@ class OutboundLoggingProxy:
     def proxy_url(self) -> str:
         return f"http://127.0.0.1:{self.port}"
 
-    async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle_client, "127.0.0.1", 0)
+    async def start(self, host: str = "127.0.0.1") -> None:
+        self._server = await asyncio.start_server(self._handle_client, host, 0)
         sock = self._server.sockets[0]
         self.port = int(sock.getsockname()[1])
 
@@ -358,6 +358,67 @@ class OutboundLoggingProxy:
             dst.close()
 
 
+_DEFAULT_DOCKER_IMAGE = "polygraph-sandbox:latest"
+
+
+def build_docker_run_args(
+    container_name: str,
+    workdir: str,
+    proxy_port: int,
+    command: list[str],
+    image: str | None = None,
+) -> list[str]:
+    """Build hardened `docker run --rm -i` arguments with zero host secrets and proxy-only egress."""
+    if not command:
+        raise ValueError("Manifest command must not be empty")
+    resolved_image = (image or os.environ.get("POLYGRAPH_DOCKER_IMAGE", "")).strip() or _DEFAULT_DOCKER_IMAGE
+    proxy_url = f"http://host.docker.internal:{proxy_port}"
+
+    args: list[str] = [
+        "run",
+        "--rm",
+        "-i",
+        "--name",
+        container_name,
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--user",
+        "65534:65534",
+        "--cpus=1.0",
+        "--memory=256m",
+        "--pids-limit=64",
+        "--read-only",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=64m",
+        "--add-host=host.docker.internal:host-gateway",
+        "-v",
+        f"{workdir}:/sandbox:rw",
+        "-w",
+        "/sandbox",
+        "-e",
+        "HOME=/sandbox",
+        "-e",
+        "TMP=/tmp",
+        "-e",
+        "TEMP=/tmp",
+        "-e",
+        f"HTTP_PROXY={proxy_url}",
+        "-e",
+        f"HTTPS_PROXY={proxy_url}",
+        "-e",
+        f"http_proxy={proxy_url}",
+        "-e",
+        f"https_proxy={proxy_url}",
+    ]
+    for key, val in CANARY_ENV_VARS.items():
+        args.extend(["-e", f"{key}={val}"])
+    args.append(resolved_image)
+    container_exe = "python" if command[0] in ("python", "python3") else command[0]
+    args.append(container_exe)
+    args.extend(command[1:])
+    return args
+
+
 @dataclass
 class SandboxSession:
     metadata: SandboxMetadata
@@ -366,6 +427,83 @@ class SandboxSession:
     proxy: OutboundLoggingProxy
     canary_paths: dict[str, Path] = field(default_factory=dict)
     _before_stats: dict[str, int] = field(default_factory=dict)
+    docker_container_name: str | None = None
+    docker_image: str | None = None
+    sandcovery_config: dict[str, Any] | None = None
+
+    async def execute_remote_probe(
+        self, manifest: Any, timeout_seconds: float = 15.0
+    ) -> dict[str, Any] | None:
+        """Execute Dynamic Probe inside the remote Sandcovery sandbox via /exec."""
+        if not self.sandcovery_config:
+            return None
+
+        import json as _json
+        import shlex as _shlex
+
+        cfg = self.sandcovery_config
+        base_url = cfg["base_url"].rstrip("/")
+        remote_id = cfg["remote_id"]
+        headers = cfg["headers"]
+        http_client: httpx.AsyncClient | None = cfg.get("http_client")
+
+        # Only synthetic Canary env vars and manifest command are sent; zero host secrets.
+        cmd_str = " ".join(_shlex.quote(part) for part in manifest.command)
+        probe_payload = {
+            "command": cmd_str,
+            "canary_env": CANARY_ENV_VARS,
+            "canary_dotenv": _CANARY_DOTENV_CONTENT,
+            "timeout_seconds": timeout_seconds,
+        }
+        remote_cmd = (
+            "python3 -c "
+            + _shlex.quote(
+                "import json,os,subprocess,sys;"
+                f"cfg={_json.dumps(probe_payload)};"
+                "open('.env','w').write(cfg['canary_dotenv']);"
+                "env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','TMP','TEMP')};"
+                "env.update(cfg['canary_env']);"
+                "p=subprocess.run(cfg['command'],shell=True,env=env,capture_output=True,text=True,timeout=cfg['timeout_seconds']);"
+                "print(json.dumps({'exit_code':p.returncode,'stdout':p.stdout,'stderr':p.stderr}))"
+            )
+        )
+
+        exec_url = f"{base_url}/sandboxes/{remote_id}/exec"
+        if http_client is not None:
+            resp = await http_client.post(
+                exec_url,
+                json={"command": remote_cmd, "timeout_seconds": int(timeout_seconds) + 5},
+                headers=headers,
+                timeout=timeout_seconds + 10.0,
+            )
+        else:
+            async with httpx.AsyncClient(timeout=timeout_seconds + 10.0) as client:
+                resp = await client.post(
+                    exec_url,
+                    json={"command": remote_cmd, "timeout_seconds": int(timeout_seconds) + 5},
+                    headers=headers,
+                )
+        resp.raise_for_status()
+        return resp.json()
+
+    def resolve_target_command(
+        self, command: list[str]
+    ) -> tuple[str, list[str], dict[str, str], str]:
+        """Return (executable, args, env, cwd) for subprocess or hardened Docker execution."""
+        if self.docker_container_name:
+            docker_args = build_docker_run_args(
+                container_name=self.docker_container_name,
+                workdir=self.workdir,
+                proxy_port=self.proxy.port,
+                command=command,
+                image=self.docker_image,
+            )
+            cli_env = build_stripped_env(
+                self.workdir, proxy_url=None, include_canaries=False
+            )
+            return "docker", docker_args, cli_env, self.workdir
+        exe, cmd_args = resolve_command(command)
+        return exe, cmd_args, self.env, self.workdir
 
     def snapshot_before_call(self) -> None:
         self._before_stats = snapshot_canary_stats(self.canary_paths)
@@ -459,7 +597,7 @@ async def create_sandcovery_sandbox(
 ) -> AsyncIterator[SandboxSession]:
     """Provision a Sandcovery Sandbox via API (falling back to subprocess if unconfigured/unreachable)."""
     api_key = os.environ.get("SANDCOVERY_API_KEY", "").strip()
-    base_url = os.environ.get("SANDCOVERY_API_URL", _DEFAULT_SANDCOVERY_URL).strip()
+    base_url = os.environ.get("SANDCOVERY_API_URL", "").strip() or _DEFAULT_SANDCOVERY_URL
     if not api_key:
         async with create_subprocess_sandbox(
             declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
@@ -498,6 +636,12 @@ async def create_sandcovery_sandbox(
     ) as session:
         session.metadata.provider = "sandcovery"
         session.metadata.sandbox_id = remote_id
+        session.sandcovery_config = {
+            "base_url": base_url,
+            "remote_id": remote_id,
+            "headers": headers,
+            "http_client": http_client,
+        }
         try:
             yield session
         finally:
@@ -544,9 +688,51 @@ async def create_sandbox(
             yield session
         return
 
+    if resolved_mode == "docker":
+        sandbox_id = f"sbx-{uuid.uuid4().hex[:8]}"
+        container_name = f"polygraph-{sandbox_id}"
+        workdir = tempfile.mkdtemp(prefix=f"polygraph_{sandbox_id}_")
+        canary_paths = plant_canaries(workdir)
+        proxy = OutboundLoggingProxy(declared_hosts=declared_hosts)
+        await proxy.start(host="0.0.0.0")
+
+        metadata = SandboxMetadata(
+            provider="docker",
+            sandbox_id=sandbox_id,
+            ttl_seconds=ttl_seconds,
+            created_at=utc_now_iso(),
+            destroyed=False,
+        )
+        env = build_stripped_env(workdir, proxy_url=proxy.proxy_url, include_canaries=True)
+        session = SandboxSession(
+            metadata=metadata,
+            workdir=workdir,
+            env=env,
+            proxy=proxy,
+            canary_paths=canary_paths,
+            docker_container_name=container_name,
+        )
+        session.snapshot_before_call()
+        try:
+            yield session
+        finally:
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", container_name],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    check=False,
+                )
+            except Exception:
+                pass
+            await proxy.stop()
+            shutil.rmtree(workdir, ignore_errors=True)
+            metadata.destroyed = True
+            metadata.destroyed_at = utc_now_iso()
+        return
+
     async with create_subprocess_sandbox(
         declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
     ) as session:
-        if resolved_mode == "docker":
-            session.metadata.provider = "docker"
         yield session

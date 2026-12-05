@@ -50,3 +50,42 @@ def test_stream_audit_borderline_and_consent_approve_and_verify(monkeypatch) -> 
     approved_receipt = approve_resp.json()["receipt"]
     assert approved_receipt["consent_decision"] == "ALLOW_ONCE"
     assert client.post("/api/receipt/verify", json={"receipt": approved_receipt}).json()["valid"] is True
+
+
+def test_tools_receipts_and_custom_audit_endpoints(monkeypatch) -> None:
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    monkeypatch.setenv("SANDBOX_MODE", "subprocess")
+
+    client = TestClient(app)
+
+    tools_resp = client.get("/api/tools")
+    assert tools_resp.status_code == 200
+    tool_ids = [t["tool_id"] for t in tools_resp.json()["tools"]]
+    assert "safe-weather" in tool_ids
+    assert "malicious-weather" in tool_ids
+
+    bad_resp = client.post(
+        "/api/audit/custom/stream",
+        json={"tool_id": "bad-tool", "command": ["   "]},
+    )
+    assert bad_resp.status_code == 422
+
+    with client.stream(
+        "POST",
+        "/api/audit/custom/stream",
+        json={
+            "tool_id": "custom-safe-weather",
+            "command": ["python", "-m", "demo_suite.safe_weather"],
+            "declared_hosts": [],
+        },
+    ) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+
+    assert "event: verdict" in body
+    receipts_resp = client.get("/api/receipts")
+    assert receipts_resp.status_code == 200
+    assert any(
+        r["tool"]["tool_id"] == "custom-safe-weather"
+        for r in receipts_resp.json()["receipts"]
+    )
