@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Core Audit API, Bearer Auth & Version Diff Tracer Bullet
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] npm fetcher resolves tarball URLs from `https://registry.npmjs.org/<package>` and extracts both versions safely (preventing path traversal).
-- [ ] PyPI fetcher resolves source/wheel archives from `https://pypi.org/pypi/<package>/json` and extracts both versions safely.
-- [ ] Provenance regression check flags when `from-version` has attestation/provenance metadata and `to-version` does not.
-- [ ] Contract tests using mocked HTTP transport verify npm/PyPI fetching, safe extraction, and provenance regression flagging.
+- [x] npm fetcher resolves tarball URLs from `https://registry.npmjs.org/<package>` and extracts both versions safely (preventing path traversal).
+- [x] PyPI fetcher resolves source/wheel archives from `https://pypi.org/pypi/<package>/json` and extracts both versions safely.
+- [x] Provenance regression check flags when `from-version` has attestation/provenance metadata and `to-version` does not.
+- [x] Contract tests using mocked HTTP transport verify npm/PyPI fetching, safe extraction, and provenance regression flagging.

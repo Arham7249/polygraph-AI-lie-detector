@@ -4,10 +4,10 @@
 
 **Blocked by:** None (can start immediately)
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] FastAPI endpoints (`POST /v1/audits`, `GET /v1/audits/{id}`, `GET /v1/audits/{id}/diff`, `POST /v1/pins`) enforce bearer API key authentication.
-- [ ] Differ compares `from-version` and `to-version` directories, returning raw unified diff plus structured findings (`type`, `severity`, `file`, `line`, `hunk`, `explanation`) for new URLs, recipient-like fields, env reads, and tool-schema changes.
-- [ ] Deterministic rules compute minimum verdict (`ALLOW`, `REVIEW`, `BLOCK`).
-- [ ] `POST /v1/pins` stores a trusted version fingerprint.
-- [ ] Automated tests verify bearer auth, diff extraction with line-level evidence, pinning, and deterministic verdicts.
+- [x] FastAPI endpoints (`POST /v1/audits`, `GET /v1/audits/{id}`, `GET /v1/audits/{id}/diff`, `POST /v1/pins`) enforce bearer API key authentication.
+- [x] Differ compares `from-version` and `to-version` directories, returning raw unified diff plus structured findings (`type`, `severity`, `file`, `line`, `hunk`, `explanation`) for new URLs, recipient-like fields, env reads, and tool-schema changes.
+- [x] Deterministic rules compute minimum verdict (`ALLOW`, `REVIEW`, `BLOCK`).
+- [x] `POST /v1/pins` stores a trusted version fingerprint.
+- [x] Automated tests verify bearer auth, diff extraction with line-level evidence, pinning, and deterministic verdicts.

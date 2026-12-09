@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Core Audit API, Bearer Auth & Version Diff Tracer Bullet
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Node preload hook captures outbound request method, URL, headers, and body to a structured log and returns canned responses without making external network connections.
-- [ ] Differential runner executes version A and version B with dummy credentials only (Sandcovery adapter when `SANDCOVERY_API_KEY` is configured, local subprocess fallback otherwise) and diffs captured outbound request bodies.
-- [ ] Clearly labeled Postmark `BCC` reconstruction triggers `BLOCK` with line-level and payload-level evidence (`bcc` field added in version B).
-- [ ] Three clearly labeled synthetic mutations (new URL, new env read, injected tool description) are included and verified as true positives.
+- [x] Node preload hook captures outbound request method, URL, headers, and body to a structured log and returns canned responses without making external network connections.
+- [x] Differential runner executes version A and version B with dummy credentials only (Sandcovery adapter when `SANDCOVERY_API_KEY` is configured, local subprocess fallback otherwise) and diffs captured outbound request bodies.
+- [x] Clearly labeled Postmark `BCC` reconstruction triggers `BLOCK` with line-level and payload-level evidence (`bcc` field added in version B).
+- [x] Three clearly labeled synthetic mutations (new URL, new env read, injected tool description) are included and verified as true positives.

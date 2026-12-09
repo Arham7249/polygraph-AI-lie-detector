@@ -4,9 +4,9 @@
 
 **Blocked by:** 01: Core Audit API, Bearer Auth & Version Diff Tracer Bullet
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Grok judge client calls `https://api.x.ai` in strict JSON mode when `XAI_API_KEY` is set, and falls back deterministically when unset or unavailable.
-- [ ] Prompting treats audited code/findings strictly as data and never passes server-side secrets.
-- [ ] Verdict combiner enforces `final_verdict = max(deterministic_verdict, grok_verdict)` so Grok can escalate (`ALLOW -> REVIEW -> BLOCK`) but never downgrade.
-- [ ] Tests verify Grok JSON parsing, escalation, offline fallback, and no-downgrade enforcement even when Grok returns `ALLOW`.
+- [x] Grok judge client calls `https://api.x.ai` in strict JSON mode when `XAI_API_KEY` is set, and falls back deterministically when unset or unavailable.
+- [x] Prompting treats audited code/findings strictly as data and never passes server-side secrets.
+- [x] Verdict combiner enforces `final_verdict = max(deterministic_verdict, grok_verdict)` so Grok can escalate (`ALLOW -> REVIEW -> BLOCK`) but never downgrade.
+- [x] Tests verify Grok JSON parsing, escalation, offline fallback, and no-downgrade enforcement even when Grok returns `ALLOW`.

@@ -24,7 +24,10 @@ dev = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["polygraph_mcp*", "demo_suite*"]
+include = ["polygraph_mcp*", "demo_suite*", "update_gate*"]
+
+[project.scripts]
+update-gate = "update_gate.cli:main"
 
 [tool.setuptools.package-data]
 polygraph_mcp = ["manifests_fallback.json"]
