@@ -9,34 +9,34 @@ import httpx
 from update_gate.models import Finding, Verdict
 
 _VERDICT_RANK: dict[Verdict, int] = {"ALLOW": 0, "REVIEW": 1, "BLOCK": 2}
-_DEFAULT_XAI_URL = "https://api.x.ai/v1"
+_DEFAULT_GROQ_URL = "https://api.groq.com/openai/v1"
 
 
-def combine_verdict(deterministic: Verdict, grok: Verdict | None) -> Verdict:
-    """Enforce deterministic minimum verdict: Grok may escalate, never downgrade."""
-    if grok is None or grok not in _VERDICT_RANK:
+def combine_verdict(deterministic: Verdict, groq: Verdict | None) -> Verdict:
+    """Enforce deterministic minimum verdict: Groq may escalate, never downgrade."""
+    if groq is None or groq not in _VERDICT_RANK:
         return deterministic
-    return grok if _VERDICT_RANK[grok] > _VERDICT_RANK[deterministic] else deterministic
+    return groq if _VERDICT_RANK[groq] > _VERDICT_RANK[deterministic] else deterministic
 
 
-async def judge_with_grok(
+async def judge_with_groq(
     findings: list[Finding],
     payload_diff: dict[str, Any] | None = None,
     deterministic_verdict: Verdict = "ALLOW",
     http_client: httpx.AsyncClient | None = None,
 ) -> tuple[Verdict, str]:
     """
-    Query xAI Grok with structured findings only (treating code as data).
+    Query Groq with structured findings only (treating code as data).
     Returns (final_verdict, explanation) with strict no-downgrade enforcement.
     """
-    api_key = os.environ.get("XAI_API_KEY", "").strip()
-    base_url = os.environ.get("XAI_API_URL", _DEFAULT_XAI_URL).strip().rstrip("/")
-    model = os.environ.get("XAI_MODEL", "grok-3-mini").strip()
+    api_key = os.environ.get("GROQ_API_KEY", "").strip()
+    base_url = os.environ.get("GROQ_API_URL", _DEFAULT_GROQ_URL).strip().rstrip("/")
+    model = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
 
     if not api_key:
         return (
             deterministic_verdict,
-            f"{deterministic_verdict}: deterministic evaluation of {len(findings)} finding(s) (XAI_API_KEY unset).",
+            f"{deterministic_verdict}: deterministic evaluation of {len(findings)} finding(s) (GROQ_API_KEY unset).",
         )
 
     structured_payload = {
@@ -73,8 +73,8 @@ async def judge_with_grok(
         content = resp.json()["choices"][0]["message"]["content"]
         parsed = json.loads(content)
         raw_verdict = parsed.get("verdict")
-        grok_verdict: Verdict | None = raw_verdict if raw_verdict in _VERDICT_RANK else None
-        final_verdict = combine_verdict(deterministic_verdict, grok_verdict)
+        groq_verdict: Verdict | None = raw_verdict if raw_verdict in _VERDICT_RANK else None
+        final_verdict = combine_verdict(deterministic_verdict, groq_verdict)
         explanation = str(parsed.get("explanation") or f"{final_verdict}: evaluated {len(findings)} finding(s).")
         return final_verdict, explanation
     except Exception:

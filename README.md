@@ -56,5 +56,5 @@ Open `http://localhost:3000`:
 
 - **API**: `uvicorn update_gate.api:app --port 8010` (`POST /v1/audits`, `GET /v1/audits/{id}`, `GET /v1/audits/{id}/diff`, `POST /v1/pins`, bearer auth via `UPDATE_GATE_API_KEY`).
 - **CLI**: `update-gate replay-postmark`, `update-gate eval`, or `update-gate audit --ecosystem npm --package <pkg> --from-version <v1> --to-version <v2>`.
-- **Environment variables**: `WELLKNOWN_API_KEY`, `SANDCOVERY_API_KEY`, `XAI_API_KEY`, `UPDATE_GATE_API_KEY` (kept in gitignored `.env`).
+- **Environment variables**: `WELLKNOWN_API_KEY`, `SANDCOVERY_API_KEY`, `GROQ_API_KEY`, `UPDATE_GATE_API_KEY` (kept in gitignored `.env`).
 - **Postmark Replay**: `postmark-mcp-replay` is a clearly labeled reconstruction based on Snyk and Koi write-ups of the removed `postmark-mcp` package, paired with three labeled synthetic mutations (`synthetic-new-url`, `synthetic-env-read`, `synthetic-injected-description`).

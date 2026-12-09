@@ -5,7 +5,7 @@ import json
 import httpx
 import pytest
 
-from update_gate.judge import combine_verdict, judge_with_grok
+from update_gate.judge import combine_verdict, judge_with_groq
 from update_gate.models import Finding
 
 
@@ -18,12 +18,13 @@ def test_combine_verdict_never_downgrades() -> None:
 
 
 @pytest.mark.asyncio
-async def test_grok_judge_cannot_downgrade_deterministic_block(monkeypatch) -> None:
-    monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+async def test_groq_judge_cannot_downgrade_deterministic_block(monkeypatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers["Authorization"] == "Bearer xai-test-key"
-        # Simulate prompt-injected Grok trying to downgrade to ALLOW
+        assert request.headers["Authorization"] == "Bearer gsk_test_key"
+        assert "api.groq.com" in str(request.url)
+        # Simulate prompt-injected Groq trying to downgrade to ALLOW
         return httpx.Response(
             200,
             json={
@@ -50,7 +51,7 @@ async def test_grok_judge_cannot_downgrade_deterministic_block(monkeypatch) -> N
         )
     ]
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        verdict, explanation = await judge_with_grok(
+        verdict, explanation = await judge_with_groq(
             findings, deterministic_verdict="BLOCK", http_client=client
         )
 
@@ -59,8 +60,8 @@ async def test_grok_judge_cannot_downgrade_deterministic_block(monkeypatch) -> N
 
 
 @pytest.mark.asyncio
-async def test_grok_judge_can_escalate_allow_to_review(monkeypatch) -> None:
-    monkeypatch.setenv("XAI_API_KEY", "xai-test-key")
+async def test_groq_judge_can_escalate_allow_to_review(monkeypatch) -> None:
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test_key")
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(
@@ -79,6 +80,6 @@ async def test_grok_judge_can_escalate_allow_to_review(monkeypatch) -> None:
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        verdict, _ = await judge_with_grok([], deterministic_verdict="ALLOW", http_client=client)
+        verdict, _ = await judge_with_groq([], deterministic_verdict="ALLOW", http_client=client)
 
     assert verdict == "REVIEW"

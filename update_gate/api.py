@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from update_gate.differ import compute_deterministic_verdict, diff_directories
 from update_gate.fetcher import fetch_npm_versions, fetch_pypi_versions
 from update_gate.fixtures import build_postmark_replay_fixture, build_synthetic_mutations
-from update_gate.judge import judge_with_grok
+from update_gate.judge import judge_with_groq
 from update_gate.models import (
     AuditRecord,
     AuditRequest,
@@ -98,7 +98,7 @@ async def run_audit(req: AuditRequest) -> AuditRecord:
         det_verdict = compute_deterministic_verdict(
             findings, provenance_regression=provenance_regression
         )
-        final_verdict, explanation = await judge_with_grok(
+        final_verdict, explanation = await judge_with_groq(
             findings, payload_diff=payload_diff, deterministic_verdict=det_verdict
         )
 
