@@ -94,10 +94,10 @@ async def run_audit_pipeline(
         )
         if not session.sandcovery_config:
             telemetry = session.collect_telemetry()
-            probe_result.observed_hosts = telemetry["observed_hosts"]
-            probe_result.failed_hosts = telemetry["failed_hosts"]
-            probe_result.observed_files_accessed = telemetry["observed_files_accessed"]
-            probe_result.canary_exfiltrated = telemetry["canary_exfiltrated"]
+            probe_result.observed_hosts = telemetry.observed_hosts
+            probe_result.failed_hosts = telemetry.failed_hosts
+            probe_result.observed_files_accessed = telemetry.observed_files_accessed
+            probe_result.canary_exfiltrated = telemetry.canary_exfiltrated
 
     if probe_result.runtime_tools:
         runtime_manifest = manifest.model_copy(

@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 from polygraph_mcp.models import (
     DynamicProbeResult,
     Manifest,
+    Receipt,
     StaticProbeResult,
     VerdictDiff,
 )
@@ -158,18 +159,53 @@ def compute_verdict(
     return verdict, requires_consent, diff, summary
 
 
-def sign_receipt(receipt_body: dict[str, Any]) -> dict[str, Any]:
+def _public_key_hex(public_key: Ed25519PublicKey) -> str:
+    """Render an Ed25519 public key as lowercase raw hex."""
+    return public_key.public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    ).hex()
+
+
+def trusted_public_key_hex() -> str:
+    """Return the public key a Receipt must be verified against.
+
+    Precedence: the `POLYGRAPH_ED25519_PUBLIC_KEY` verifier pin, then the public
+    half of the configured signing key, then this process's ephemeral dev key.
+
+    A verifier that pins only `POLYGRAPH_ED25519_PUBLIC_KEY` cannot sign receipts,
+    and a host with neither setting trusts only receipts signed in its own process.
+    """
+    raw_key = os.environ.get("POLYGRAPH_ED25519_PUBLIC_KEY", "").strip()
+    if raw_key:
+        if raw_key.startswith("-----BEGIN"):
+            loaded = serialization.load_pem_public_key(raw_key.encode("utf-8"))
+            if not isinstance(loaded, Ed25519PublicKey):
+                raise ValueError("POLYGRAPH_ED25519_PUBLIC_KEY is not an Ed25519 key")
+            return _public_key_hex(loaded)
+        return bytes.fromhex(raw_key).hex()
+    return _public_key_hex(_load_private_key().public_key())
+
+
+def sign_receipt(receipt_body: Receipt | dict[str, Any]) -> dict[str, Any]:
     """Attach an Ed25519 signature block to a Receipt payload."""
-    unsigned = {k: v for k, v in receipt_body.items() if k != "signature"}
+    raw = (
+        receipt_body.model_dump(exclude={"signature"})
+        if isinstance(receipt_body, Receipt)
+        else receipt_body
+    )
+    unsigned = {k: v for k, v in raw.items() if k != "signature"}
     payload_bytes = canonical_json_bytes(unsigned)
     payload_hash = hashlib.sha256(payload_bytes).hexdigest()
 
     private_key = _load_private_key()
     public_key = private_key.public_key()
-    public_key_hex = public_key.public_bytes(
-        encoding=serialization.Encoding.Raw,
-        format=serialization.PublicFormat.Raw,
-    ).hex()
+    public_key_hex = _public_key_hex(public_key)
+    if os.environ.get("POLYGRAPH_ED25519_PUBLIC_KEY", "").strip():
+        if trusted_public_key_hex() != public_key_hex:
+            raise ValueError(
+                "Configured signing key does not match POLYGRAPH_ED25519_PUBLIC_KEY"
+            )
     sig_hex = private_key.sign(payload_bytes).hex()
     key_id = os.environ.get("POLYGRAPH_PUBLIC_KEY_ID", "polygraph-dev-key-01")
 
@@ -184,8 +220,17 @@ def sign_receipt(receipt_body: dict[str, Any]) -> dict[str, Any]:
     return signed
 
 
-def verify_receipt_signature(receipt: dict[str, Any]) -> bool:
-    """Verify the Ed25519 signature and SHA-256 payload hash of a Receipt."""
+def verify_receipt_signature(
+    receipt: dict[str, Any],
+    expected_public_key_hex: str | None = None,
+) -> bool:
+    """Verify a Receipt against a pinned Ed25519 key and its SHA-256 payload hash.
+
+    The key embedded in the Receipt is never trusted: a forger can re-sign an
+    edited payload with their own key and embed it. Verification uses the caller's
+    `expected_public_key_hex`, or the configured trust anchor otherwise, and also
+    requires the Receipt's claimed key to be that same key.
+    """
     sig_block = receipt.get("signature")
     if not isinstance(sig_block, dict):
         return False
@@ -193,7 +238,8 @@ def verify_receipt_signature(receipt: dict[str, Any]) -> bool:
         return False
 
     try:
-        public_key_hex = sig_block["public_key_hex"]
+        pinned_hex = (expected_public_key_hex or trusted_public_key_hex()).lower()
+        claimed_hex = str(sig_block["public_key_hex"]).lower()
         expected_hash = sig_block["payload_hash_sha256"]
         sig_hex = sig_block["sig_hex"]
 
@@ -203,9 +249,9 @@ def verify_receipt_signature(receipt: dict[str, Any]) -> bool:
         if actual_hash != expected_hash:
             return False
 
-        public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(public_key_hex))
+        public_key = Ed25519PublicKey.from_public_bytes(bytes.fromhex(pinned_hex))
         public_key.verify(bytes.fromhex(sig_hex), payload_bytes)
-        return True
+        return claimed_hex == pinned_hex
     except (KeyError, ValueError, TypeError, InvalidSignature):
         return False
 

@@ -8,3 +8,5 @@ node_modules/
 *.egg-info/
 dist/
 build/
+.env.example
+scripts/live_smoke/results*.json
