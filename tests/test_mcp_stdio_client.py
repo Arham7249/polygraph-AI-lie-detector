@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -15,12 +18,30 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 
 
 @pytest.mark.asyncio
-async def test_mcp_stdio_client_audits_all_demo_targets_and_allow_once_never_persists() -> None:
-    """Spawn polygraph_mcp.server over stdio and verify PASS, BLOCK, REVIEW, and non-persistent ALLOW_ONCE."""
+async def test_mcp_stdio_client_audits_all_demo_targets_and_allow_once_never_persists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spawn polygraph_mcp.server over stdio and verify PASS, BLOCK, REVIEW, and non-persistent ALLOW_ONCE.
+
+    Receipt verification is pinned to a configured key, so a client in another
+    process can only verify what the server signs when both share that key.
+    """
+    signing_key = Ed25519PrivateKey.generate()
+    monkeypatch.setenv(
+        "POLYGRAPH_ED25519_PRIVATE_KEY",
+        signing_key.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).hex(),
+    )
+    monkeypatch.delenv("POLYGRAPH_ED25519_PUBLIC_KEY", raising=False)
+
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "polygraph_mcp.server"],
         cwd=_REPO_ROOT,
+        env=dict(os.environ),
     )
 
     async with stdio_client(params) as (read_stream, write_stream):
