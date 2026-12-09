@@ -6,6 +6,7 @@ from typing import Any
 
 import httpx
 
+from update_gate.http_transport import request_json
 from update_gate.models import Finding, Verdict
 
 _VERDICT_RANK: dict[Verdict, int] = {"ALLOW": 0, "REVIEW": 1, "BLOCK": 2}
@@ -64,13 +65,15 @@ async def judge_with_groq(
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
     try:
-        if http_client is not None:
-            resp = await http_client.post(f"{base_url}/chat/completions", json=body, headers=headers, timeout=10.0)
-        else:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                resp = await client.post(f"{base_url}/chat/completions", json=body, headers=headers)
-        resp.raise_for_status()
-        content = resp.json()["choices"][0]["message"]["content"]
+        data = await request_json(
+            "POST",
+            f"{base_url}/chat/completions",
+            http_client=http_client,
+            timeout=10.0,
+            json=body,
+            headers=headers,
+        )
+        content = data["choices"][0]["message"]["content"]
         parsed = json.loads(content)
         raw_verdict = parsed.get("verdict")
         groq_verdict: Verdict | None = raw_verdict if raw_verdict in _VERDICT_RANK else None

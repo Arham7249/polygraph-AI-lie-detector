@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import tempfile
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,17 +9,13 @@ from typing import Any
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from update_gate.differ import compute_deterministic_verdict, diff_directories
-from update_gate.fetcher import fetch_npm_versions, fetch_pypi_versions
-from update_gate.fixtures import build_postmark_replay_fixture, build_synthetic_mutations
-from update_gate.judge import judge_with_groq
 from update_gate.models import (
     AuditRecord,
     AuditRequest,
     PinRecord,
     PinRequest,
 )
-from update_gate.sandbox_diff import compare_outbound_payloads, run_node_with_hook
+from update_gate.runner import run_audit_flow
 
 app = FastAPI(title="Update Gate API", version="0.1.0")
 _security = HTTPBearer(auto_error=False)
@@ -57,68 +52,12 @@ def require_bearer_auth(
 
 
 async def run_audit(req: AuditRequest) -> AuditRecord:
-    """Execute full Update Gate pipeline: resolve -> diff -> sandbox hook -> deterministic + Grok judge."""
-    key = (req.ecosystem, req.package, req.from_version, req.to_version)
-    provenance_regression = False
-
-    with tempfile.TemporaryDirectory(prefix="ug_audit_") as tmp_dir:
-        if key in _LOCAL_FIXTURES:
-            dir_a, dir_b = _LOCAL_FIXTURES[key]
-        elif req.package == "postmark-mcp-replay":
-            dir_a, dir_b = build_postmark_replay_fixture()
-        elif req.package in build_synthetic_mutations():
-            dir_a, dir_b = build_synthetic_mutations()[req.package]
-        elif req.ecosystem == "npm":
-            fetched = await fetch_npm_versions(
-                req.package, req.from_version, req.to_version, Path(tmp_dir)
-            )
-            dir_a, dir_b = fetched.dir_a, fetched.dir_b
-            provenance_regression = fetched.provenance_regression
-        elif req.ecosystem == "pypi":
-            fetched = await fetch_pypi_versions(
-                req.package, req.from_version, req.to_version, Path(tmp_dir)
-            )
-            dir_a, dir_b = fetched.dir_a, fetched.dir_b
-            provenance_regression = fetched.provenance_regression
-        else:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Package versions not found: {key}",
-            )
-
-        raw_diff, static_findings = diff_directories(dir_a, dir_b)
-        payload_diff: dict[str, Any] = {}
-        runtime_findings = []
-        if (dir_a / "index.js").is_file() and (dir_b / "index.js").is_file():
-            logs_a = run_node_with_hook(dir_a / "index.js", dir_a)
-            logs_b = run_node_with_hook(dir_b / "index.js", dir_b)
-            payload_diff, runtime_findings = compare_outbound_payloads(logs_a, logs_b)
-
-        findings = static_findings + runtime_findings
-        det_verdict = compute_deterministic_verdict(
-            findings, provenance_regression=provenance_regression
-        )
-        final_verdict, explanation = await judge_with_groq(
-            findings, payload_diff=payload_diff, deterministic_verdict=det_verdict
-        )
-
-    audit_id = f"ug_{uuid.uuid4().hex[:10]}"
-    record = AuditRecord(
-        id=audit_id,
-        ecosystem=req.ecosystem,
-        package=req.package,
-        from_version=req.from_version,
-        to_version=req.to_version,
-        status="completed",
-        verdict=final_verdict,
-        deterministic_verdict=det_verdict,
-        findings=findings,
-        raw_diff=raw_diff,
-        explanation=explanation,
-        provenance_regression=provenance_regression,
-        payload_diff=payload_diff,
-    )
-    _AUDITS[audit_id] = record
+    """Execute full Update Gate pipeline via the deep AuditRunner seam."""
+    try:
+        record = await run_audit_flow(req, local_fixtures=_LOCAL_FIXTURES)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _AUDITS[record.id] = record
     return record
 
 

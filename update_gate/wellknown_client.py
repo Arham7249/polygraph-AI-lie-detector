@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 import httpx
+
+from update_gate.http_transport import post_streamable_mcp, request_json
 
 _WELLKNOWN_MCP_URL = "https://wellknown.network/mcp"
 _MCP_REGISTRY_URL = "https://registry.modelcontextprotocol.io/v0/servers"
@@ -19,10 +20,7 @@ async def call_wellknown_tool(
     """Call a tool on https://wellknown.network/mcp over streamable HTTP."""
     url = os.environ.get("WELLKNOWN_MCP_URL", _WELLKNOWN_MCP_URL).strip()
     api_key = os.environ.get("WELLKNOWN_API_KEY", "").strip()
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-    }
+    headers: dict[str, str] = {}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
@@ -32,19 +30,9 @@ async def call_wellknown_tool(
         "method": "tools/call",
         "params": {"name": tool_name, "arguments": arguments},
     }
-    if http_client is not None:
-        resp = await http_client.post(url, json=rpc_payload, headers=headers, timeout=10.0)
-    else:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(url, json=rpc_payload, headers=headers)
-    resp.raise_for_status()
-    ctype = resp.headers.get("content-type", "")
-    if "text/event-stream" in ctype:
-        for line in resp.text.splitlines():
-            if line.startswith("data: "):
-                return json.loads(line[6:]).get("result", {})
-        return {}
-    return resp.json().get("result", {})
+    return await post_streamable_mcp(
+        url, rpc_payload, headers=headers, http_client=http_client, timeout=10.0
+    )
 
 
 async def search_agents(query: str, http_client: httpx.AsyncClient | None = None) -> dict[str, Any]:
@@ -69,13 +57,14 @@ async def resolve_agent_with_fallback(
         return record
 
     registry_url = os.environ.get("MCP_REGISTRY_URL", _MCP_REGISTRY_URL).strip()
-    if http_client is not None:
-        resp = await http_client.get(registry_url, params={"search": agent_id}, timeout=10.0)
-    else:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.get(registry_url, params={"search": agent_id})
-    resp.raise_for_status()
-    servers = resp.json().get("servers", [])
+    data = await request_json(
+        "GET",
+        registry_url,
+        http_client=http_client,
+        timeout=10.0,
+        params={"search": agent_id},
+    )
+    servers = data.get("servers", [])
     if servers:
         first = servers[0]
         packages = first.get("packages", [])

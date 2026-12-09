@@ -5,9 +5,10 @@ import tarfile
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 import httpx
+
+from update_gate.http_transport import request_bytes, request_json
 
 
 @dataclass
@@ -48,26 +49,6 @@ def _safe_extract_zip(raw_bytes: bytes, dest_dir: Path) -> None:
             target.write_bytes(zf.read(info.filename))
 
 
-async def _get_bytes(url: str, http_client: httpx.AsyncClient | None) -> bytes:
-    if http_client is not None:
-        resp = await http_client.get(url, timeout=15.0)
-    else:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get(url)
-    resp.raise_for_status()
-    return resp.content
-
-
-async def _get_json(url: str, http_client: httpx.AsyncClient | None) -> dict[str, Any]:
-    if http_client is not None:
-        resp = await http_client.get(url, timeout=15.0)
-    else:
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get(url)
-    resp.raise_for_status()
-    return resp.json()
-
-
 async def fetch_npm_versions(
     package: str,
     from_version: str,
@@ -76,7 +57,9 @@ async def fetch_npm_versions(
     http_client: httpx.AsyncClient | None = None,
 ) -> FetchedPair:
     """Fetch two npm package versions and detect attestation/provenance regression."""
-    meta = await _get_json(f"https://registry.npmjs.org/{package}", http_client)
+    meta = await request_json(
+        "GET", f"https://registry.npmjs.org/{package}", http_client=http_client, timeout=15.0
+    )
     versions = meta.get("versions", {})
     if from_version not in versions or to_version not in versions:
         raise ValueError(f"Requested npm versions {from_version}->{to_version} not found for {package}")
@@ -92,8 +75,8 @@ async def fetch_npm_versions(
     dir_a.mkdir(parents=True, exist_ok=True)
     dir_b.mkdir(parents=True, exist_ok=True)
 
-    _safe_extract_tar(await _get_bytes(dist_a["tarball"], http_client), dir_a)
-    _safe_extract_tar(await _get_bytes(dist_b["tarball"], http_client), dir_b)
+    _safe_extract_tar(await request_bytes(dist_a["tarball"], http_client=http_client), dir_a)
+    _safe_extract_tar(await request_bytes(dist_b["tarball"], http_client=http_client), dir_b)
     return FetchedPair(dir_a=dir_a, dir_b=dir_b, provenance_regression=provenance_regression)
 
 
@@ -105,7 +88,9 @@ async def fetch_pypi_versions(
     http_client: httpx.AsyncClient | None = None,
 ) -> FetchedPair:
     """Fetch two PyPI package versions and detect provenance/attestation regression."""
-    meta = await _get_json(f"https://pypi.org/pypi/{package}/json", http_client)
+    meta = await request_json(
+        "GET", f"https://pypi.org/pypi/{package}/json", http_client=http_client, timeout=15.0
+    )
     releases = meta.get("releases", {})
     files_a = releases.get(from_version, [])
     files_b = releases.get(to_version, [])
@@ -125,7 +110,7 @@ async def fetch_pypi_versions(
     dir_b.mkdir(parents=True, exist_ok=True)
 
     for url, target_dir in ((pick_a["url"], dir_a), (pick_b["url"], dir_b)):
-        raw = await _get_bytes(url, http_client)
+        raw = await request_bytes(url, http_client=http_client)
         if url.endswith(".tar.gz") or url.endswith(".tgz"):
             _safe_extract_tar(raw, target_dir)
         else:

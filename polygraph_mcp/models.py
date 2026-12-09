@@ -61,3 +61,27 @@ class VerdictDiff(BaseModel):
     schema_mismatch: bool = False
     undocumented_parameters: list[str] = Field(default_factory=list)
     static_flags: list[str] = Field(default_factory=list)
+
+
+class SandboxTelemetry(BaseModel):
+    observed_hosts: list[str] = Field(default_factory=list)
+    failed_hosts: list[str] = Field(default_factory=list)
+    observed_files_accessed: list[str] = Field(default_factory=list)
+    canary_exfiltrated: bool = False
+    network_requests: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class Receipt(BaseModel):
+    model_config = {"extra": "allow"}
+
+    receipt_version: str = "1.0"
+    audit_id: str
+    timestamp_utc: str
+    tool: dict[str, Any]
+    sandbox: dict[str, Any]
+    probes_executed: list[str]
+    diff: VerdictDiff
+    verdict: str
+    requires_consent: bool
+    human_summary: str
+    signature: dict[str, Any] | None = None

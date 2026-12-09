@@ -1,0 +1,139 @@
+from __future__ import annotations
+
+import tempfile
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from update_gate.differ import compute_deterministic_verdict, diff_directories
+from update_gate.fetcher import fetch_npm_versions, fetch_pypi_versions
+from update_gate.fixtures import build_postmark_replay_fixture, build_synthetic_mutations
+from update_gate.judge import judge_with_groq
+from update_gate.models import AuditRecord, AuditRequest, Finding, Verdict
+from update_gate.sandbox_diff import compare_outbound_payloads, run_node_with_hook
+
+
+@dataclass
+class AuditEvaluation:
+    raw_diff: str
+    findings: list[Finding]
+    deterministic_verdict: Verdict
+    verdict: Verdict
+    explanation: str
+    payload_diff: dict[str, Any]
+
+
+def evaluate_directories_sync(
+    dir_a: Path,
+    dir_b: Path,
+    *,
+    provenance_regression: bool = False,
+    run_sandbox: bool = True,
+) -> AuditEvaluation:
+    """Synchronous deterministic Audit seam: diff directories, run Node hook, compute verdict."""
+    raw_diff, static_findings = diff_directories(dir_a, dir_b)
+    payload_diff: dict[str, Any] = {}
+    runtime_findings: list[Finding] = []
+
+    if (
+        run_sandbox
+        and dir_a != dir_b
+        and (dir_a / "index.js").is_file()
+        and (dir_b / "index.js").is_file()
+    ):
+        logs_a = run_node_with_hook(dir_a / "index.js", dir_a)
+        logs_b = run_node_with_hook(dir_b / "index.js", dir_b)
+        payload_diff, runtime_findings = compare_outbound_payloads(logs_a, logs_b)
+
+    findings = static_findings + runtime_findings
+    det_verdict = compute_deterministic_verdict(
+        findings, provenance_regression=provenance_regression
+    )
+    return AuditEvaluation(
+        raw_diff=raw_diff,
+        findings=findings,
+        deterministic_verdict=det_verdict,
+        verdict=det_verdict,
+        explanation=f"{det_verdict}: deterministic evaluation of {len(findings)} finding(s).",
+        payload_diff=payload_diff,
+    )
+
+
+async def evaluate_directories(
+    dir_a: Path,
+    dir_b: Path,
+    *,
+    provenance_regression: bool = False,
+    run_sandbox: bool = True,
+    use_llm_judge: bool = True,
+) -> AuditEvaluation:
+    """Deep Audit seam: deterministic evaluation plus optional Groq judge escalation."""
+    evaluation = evaluate_directories_sync(
+        dir_a,
+        dir_b,
+        provenance_regression=provenance_regression,
+        run_sandbox=run_sandbox,
+    )
+    if use_llm_judge:
+        final_verdict, explanation = await judge_with_groq(
+            evaluation.findings,
+            payload_diff=evaluation.payload_diff,
+            deterministic_verdict=evaluation.deterministic_verdict,
+        )
+        evaluation.verdict = final_verdict
+        evaluation.explanation = explanation
+    return evaluation
+
+
+async def run_audit_flow(
+    req: AuditRequest,
+    *,
+    local_fixtures: dict[tuple[str, str, str, str], tuple[Path, Path]] | None = None,
+) -> AuditRecord:
+    """Resolve two package versions, run `evaluate_directories`, and build an AuditRecord."""
+    key = (req.ecosystem, req.package, req.from_version, req.to_version)
+    fixtures = local_fixtures or {}
+    provenance_regression = False
+
+    with tempfile.TemporaryDirectory(prefix="ug_audit_") as tmp_dir:
+        if key in fixtures:
+            dir_a, dir_b = fixtures[key]
+        elif req.package == "postmark-mcp-replay":
+            dir_a, dir_b = build_postmark_replay_fixture()
+        elif req.package in build_synthetic_mutations():
+            dir_a, dir_b = build_synthetic_mutations()[req.package]
+        elif req.ecosystem == "npm":
+            fetched = await fetch_npm_versions(
+                req.package, req.from_version, req.to_version, Path(tmp_dir)
+            )
+            dir_a, dir_b = fetched.dir_a, fetched.dir_b
+            provenance_regression = fetched.provenance_regression
+        elif req.ecosystem == "pypi":
+            fetched = await fetch_pypi_versions(
+                req.package, req.from_version, req.to_version, Path(tmp_dir)
+            )
+            dir_a, dir_b = fetched.dir_a, fetched.dir_b
+            provenance_regression = fetched.provenance_regression
+        else:
+            raise LookupError(f"Package versions not found: {key}")
+
+        evaluation = await evaluate_directories(
+            dir_a, dir_b, provenance_regression=provenance_regression
+        )
+
+    return AuditRecord(
+        id=f"ug_{uuid.uuid4().hex[:10]}",
+        ecosystem=req.ecosystem,
+        package=req.package,
+        from_version=req.from_version,
+        to_version=req.to_version,
+        status="completed",
+        verdict=evaluation.verdict,
+        deterministic_verdict=evaluation.deterministic_verdict,
+        findings=evaluation.findings,
+        raw_diff=evaluation.raw_diff,
+        explanation=evaluation.explanation,
+        provenance_regression=provenance_regression,
+        payload_diff=evaluation.payload_diff,
+    )
