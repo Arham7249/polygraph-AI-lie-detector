@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
@@ -18,7 +19,10 @@ async def call_wellknown_tool(
     """Call a tool on https://wellknown.network/mcp over streamable HTTP."""
     url = os.environ.get("WELLKNOWN_MCP_URL", _WELLKNOWN_MCP_URL).strip()
     api_key = os.environ.get("WELLKNOWN_API_KEY", "").strip()
-    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    }
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
 
@@ -34,6 +38,12 @@ async def call_wellknown_tool(
         async with httpx.AsyncClient(timeout=10.0) as client:
             resp = await client.post(url, json=rpc_payload, headers=headers)
     resp.raise_for_status()
+    ctype = resp.headers.get("content-type", "")
+    if "text/event-stream" in ctype:
+        for line in resp.text.splitlines():
+            if line.startswith("data: "):
+                return json.loads(line[6:]).get("result", {})
+        return {}
     return resp.json().get("result", {})
 
 

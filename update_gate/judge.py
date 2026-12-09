@@ -31,7 +31,7 @@ async def judge_with_groq(
     """
     api_key = os.environ.get("GROQ_API_KEY", "").strip()
     base_url = os.environ.get("GROQ_API_URL", _DEFAULT_GROQ_URL).strip().rstrip("/")
-    model = os.environ.get("GROQ_MODEL", "llama-3.3-70b-versatile").strip()
+    model = os.environ.get("GROQ_MODEL", "openai/gpt-oss-20b").strip()
 
     if not api_key:
         return (
