@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hmac
 import os
 import uuid
 from datetime import datetime, timezone
@@ -20,6 +21,7 @@ from update_gate.runner import run_audit_flow
 app = FastAPI(title="Update Gate API", version="0.1.0")
 _security = HTTPBearer(auto_error=False)
 
+_MAX_IN_MEMORY_RECORDS = 500
 _AUDITS: dict[str, AuditRecord] = {}
 _PINS: dict[str, PinRecord] = {}
 _LOCAL_FIXTURES: dict[tuple[str, str, str, str], tuple[Path, Path]] = {}
@@ -37,7 +39,14 @@ def register_local_fixture(
 
 
 def _expected_api_key() -> str:
-    return os.environ.get("UPDATE_GATE_API_KEY", "dev-update-gate-key").strip()
+    configured = os.environ.get("UPDATE_GATE_API_KEY", "").strip()
+    is_prod = (os.environ.get("CANARYEYE_ENV") or os.environ.get("POLYGRAPH_ENV") or "").strip().lower() == "production"
+    if is_prod and (not configured or configured == "dev-update-gate-key"):
+        raise HTTPException(
+            status_code=503,
+            detail="UPDATE_GATE_API_KEY must be explicitly configured in production",
+        )
+    return configured or "dev-update-gate-key"
 
 
 def require_bearer_auth(
@@ -46,7 +55,7 @@ def require_bearer_auth(
 ) -> str:
     expected = _expected_api_key()
     token = credentials.credentials if credentials else (x_api_key or "")
-    if not token or token != expected:
+    if not token or not hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=401, detail="Invalid or missing Bearer API key")
     return token
 
@@ -58,6 +67,8 @@ async def run_audit(req: AuditRequest) -> AuditRecord:
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     _AUDITS[record.id] = record
+    while len(_AUDITS) > _MAX_IN_MEMORY_RECORDS:
+        _AUDITS.pop(next(iter(_AUDITS)))
     return record
 
 
@@ -102,4 +113,6 @@ async def create_pin(
         created_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     )
     _PINS[f"{req.ecosystem}:{req.package}:{req.version}"] = pin
+    while len(_PINS) > _MAX_IN_MEMORY_RECORDS:
+        _PINS.pop(next(iter(_PINS)))
     return pin

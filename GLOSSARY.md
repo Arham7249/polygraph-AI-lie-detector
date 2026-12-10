@@ -1,11 +1,11 @@
-# Polygraph
+# CanaryEye
 
 An MCP security auditing system that quarantines, probes, and verifies external tools before an autonomous agent trusts or connects to them.
 
 ## Language
 
 **Target Server**:
-The external MCP server being evaluated by Polygraph.
+The external MCP server being evaluated by CanaryEye.
 _Avoid_: Tool server, MCP app, plugin
 
 **Target Tool**:

@@ -1,10 +1,10 @@
-# Polygraph Agent Instructions
+# CanaryEye Agent Instructions
 
 ## Checks
 
 Run these before claiming a change is done, and report the command and its result.
 
-- Python: `.venv/Scripts/python.exe -m pytest -q` on Windows, `.venv/bin/python -m pytest -q` elsewhere (27 tests, ~75s). The suite runs offline; `GROQ_API_KEY` is optional and the deterministic static-probe fallback is the path without it.
+- Python: `.venv/Scripts/python.exe -m pytest -q` on Windows, `.venv/bin/python -m pytest -q` elsewhere (61 tests, ~115s). The suite runs offline; `GROQ_API_KEY` is optional and the deterministic static-probe fallback is the path without it.
 - Web UI: `cd web_ui && npm run build` (TypeScript check plus production build).
 - CI runs both on every push and pull request. When local and CI disagree, CI is authoritative.
 

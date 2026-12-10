@@ -51,12 +51,14 @@ export function ReceiptInspector({
   const [rawJson, setRawJson] = useState(() => JSON.stringify(receipt, null, 2));
   const [parseError, setParseError] = useState<string | null>(null);
 
+  const sigHash = receipt.signature?.payload_hash_sha256 ?? "";
   useEffect(() => {
     setRawJson(JSON.stringify(receipt, null, 2));
     setVerified(null);
     setParseError(null);
     setEditMode(false);
-  }, [receipt]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [receipt.audit_id, sigHash]);
 
   const handleVerify = async () => {
     setVerifying(true);

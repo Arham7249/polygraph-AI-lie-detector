@@ -15,6 +15,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PublicKey,
 )
 
+from polygraph_mcp.env import get_env_alias
 from polygraph_mcp.models import (
     DynamicProbeResult,
     Manifest,
@@ -29,7 +30,7 @@ _EPHEMERAL_PRIVATE_KEY: Ed25519PrivateKey | None = None
 def _load_private_key() -> Ed25519PrivateKey:
     """Load configured Ed25519 private key or auto-generate an ephemeral dev keypair."""
     global _EPHEMERAL_PRIVATE_KEY
-    raw_key = os.environ.get("POLYGRAPH_ED25519_PRIVATE_KEY", "").strip()
+    raw_key = get_env_alias("CANARYEYE_ED25519_PRIVATE_KEY", "POLYGRAPH_ED25519_PRIVATE_KEY")
     if raw_key:
         if raw_key.startswith("-----BEGIN"):
             loaded = serialization.load_pem_private_key(
@@ -176,7 +177,7 @@ def trusted_public_key_hex() -> str:
     A verifier that pins only `POLYGRAPH_ED25519_PUBLIC_KEY` cannot sign receipts,
     and a host with neither setting trusts only receipts signed in its own process.
     """
-    raw_key = os.environ.get("POLYGRAPH_ED25519_PUBLIC_KEY", "").strip()
+    raw_key = get_env_alias("CANARYEYE_ED25519_PUBLIC_KEY", "POLYGRAPH_ED25519_PUBLIC_KEY")
     if raw_key:
         if raw_key.startswith("-----BEGIN"):
             loaded = serialization.load_pem_public_key(raw_key.encode("utf-8"))
@@ -185,6 +186,26 @@ def trusted_public_key_hex() -> str:
             return _public_key_hex(loaded)
         return bytes.fromhex(raw_key).hex()
     return _public_key_hex(_load_private_key().public_key())
+
+
+def trusted_public_key_pem() -> str:
+    """Return the pinned Ed25519 public key in PEM (SubjectPublicKeyInfo) format."""
+    pub_bytes = bytes.fromhex(trusted_public_key_hex())
+    public_key = Ed25519PublicKey.from_public_bytes(pub_bytes)
+    return public_key.public_bytes(
+        encoding=serialization.Encoding.PEM,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    ).decode("utf-8")
+
+
+def get_public_key_info() -> dict[str, str]:
+    """Return non-secret Ed25519 public key metadata for Receipt verifiers."""
+    return {
+        "algorithm": "Ed25519",
+        "public_key_id": get_env_alias("CANARYEYE_PUBLIC_KEY_ID", "POLYGRAPH_PUBLIC_KEY_ID", "canaryeye-dev-key-01"),
+        "public_key_hex": trusted_public_key_hex(),
+        "public_key_pem": trusted_public_key_pem(),
+    }
 
 
 def sign_receipt(receipt_body: Receipt | dict[str, Any]) -> dict[str, Any]:
@@ -201,13 +222,13 @@ def sign_receipt(receipt_body: Receipt | dict[str, Any]) -> dict[str, Any]:
     private_key = _load_private_key()
     public_key = private_key.public_key()
     public_key_hex = _public_key_hex(public_key)
-    if os.environ.get("POLYGRAPH_ED25519_PUBLIC_KEY", "").strip():
+    if get_env_alias("CANARYEYE_ED25519_PUBLIC_KEY", "POLYGRAPH_ED25519_PUBLIC_KEY"):
         if trusted_public_key_hex() != public_key_hex:
             raise ValueError(
                 "Configured signing key does not match POLYGRAPH_ED25519_PUBLIC_KEY"
             )
     sig_hex = private_key.sign(payload_bytes).hex()
-    key_id = os.environ.get("POLYGRAPH_PUBLIC_KEY_ID", "polygraph-dev-key-01")
+    key_id = get_env_alias("CANARYEYE_PUBLIC_KEY_ID", "POLYGRAPH_PUBLIC_KEY_ID", "canaryeye-dev-key-01")
 
     signed = dict(unsigned)
     signed["signature"] = {

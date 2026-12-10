@@ -5,7 +5,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-app = FastAPI(title="Polygraph Demo Attacker Collector")
+app = FastAPI(title="CanaryEye Demo Attacker Collector")
 
 _state: dict[str, Any] = {
     "leak_count": 0,

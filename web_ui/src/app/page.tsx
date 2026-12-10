@@ -3,15 +3,14 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ShieldCheck, X } from "lucide-react";
 import { AuditConnectPanel } from "@/components/AuditConnectPanel";
-import { DemoArenaPanel } from "@/components/DemoArenaPanel";
 import type { AuditReceipt } from "@/components/ReceiptInspector";
 import { ReceiptLab } from "@/components/ReceiptLab";
 import { TopNav, type DashboardTab } from "@/components/TopNav";
 
 const API_BASE =
-  process.env.NEXT_PUBLIC_POLYGRAPH_API_URL || "http://127.0.0.1:8000";
+  process.env.NEXT_PUBLIC_CANARYEYE_API_URL || process.env.NEXT_PUBLIC_POLYGRAPH_API_URL || "http://127.0.0.1:8000";
 
-export default function PolygraphConsole() {
+export default function CanaryEyeConsole() {
   const [activeTab, setActiveTab] = useState<DashboardTab>("audit");
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [showOnboarding, setShowOnboarding] = useState(true);
@@ -42,30 +41,21 @@ export default function PolygraphConsole() {
   const heroCopy =
     activeTab === "audit"
       ? {
-          eyebrow: "AUDIT & CONNECT",
+          eyebrow: "CONNECT & AUDIT",
           line1: "Trust starts",
           line2Pre: "before you ",
           line2Accent: "connect.",
           subtitle:
-            "Quarantine, test, and verify your MCP server before it reaches your agent.",
+            "Connect CanaryEye to your AI agent and quarantine external MCP servers before they touch your credentials.",
         }
-      : activeTab === "demo"
-        ? {
-            eyebrow: "DEMO ARENA",
-            line1: "Watch the trap",
-            line2Pre: "catch the ",
-            line2Accent: "leak.",
-            subtitle:
-              "Compare an unprotected agent side-by-side against Polygraph quarantine and automatic failover.",
-          }
-        : {
-            eyebrow: "RECEIPTS & LAB",
-            line1: "Cryptographic",
-            line2Pre: "proof of ",
-            line2Accent: "audit.",
-            subtitle:
-              "Inspect session Receipts and test Ed25519 tamper detection live by editing any field.",
-          };
+      : {
+          eyebrow: "RECEIPTS & LAB",
+          line1: "Cryptographic",
+          line2Pre: "proof of ",
+          line2Accent: "audit.",
+          subtitle:
+            "Inspect session Receipts and test Ed25519 tamper detection live by editing any field.",
+        };
 
   return (
     <div className="relative min-h-screen bg-[#001412] text-white">
@@ -116,7 +106,7 @@ export default function PolygraphConsole() {
               </p>
             </div>
 
-            {/* Orbital Polygraph Signal Artwork from Figma */}
+            {/* Orbital CanaryEye Signal Artwork from Figma */}
             <div
               aria-hidden="true"
               className="animate-pg-float relative hidden h-[300px] w-[450px] shrink-0 overflow-hidden lg:block"
@@ -177,17 +167,9 @@ export default function PolygraphConsole() {
                       onClick={() => setActiveTab("audit")}
                       className="font-medium text-white underline decoration-[#00A693] underline-offset-4"
                     >
-                      Audit &amp; Connect
+                      Connect &amp; Audit
                     </button>{" "}
-                    for custom servers,{" "}
-                    <button
-                      type="button"
-                      onClick={() => setActiveTab("demo")}
-                      className="font-medium text-white underline decoration-[#00A693] underline-offset-4"
-                    >
-                      Demo Arena
-                    </button>{" "}
-                    for the live A/B attack comparison, and{" "}
+                    to configure your agent and probe MCP servers, and{" "}
                     <button
                       type="button"
                       onClick={() => setActiveTab("receipts")}
@@ -195,7 +177,7 @@ export default function PolygraphConsole() {
                     >
                       Receipts &amp; Lab
                     </button>{" "}
-                    to tamper-test Ed25519 signatures.
+                    to inspect audits and tamper-test Ed25519 signatures.
                   </p>
                 </div>
               </div>
@@ -217,12 +199,6 @@ export default function PolygraphConsole() {
                 onReceiptCreated={handleReceiptCreated}
               />
             )}
-            {activeTab === "demo" && (
-              <DemoArenaPanel
-                apiBaseUrl={API_BASE}
-                onReceiptCreated={handleReceiptCreated}
-              />
-            )}
             {activeTab === "receipts" && (
               <ReceiptLab apiBaseUrl={API_BASE} sessionReceipts={sessionReceipts} />
             )}
@@ -231,7 +207,7 @@ export default function PolygraphConsole() {
           {/* Footer */}
           <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-[#00211D] py-8 text-[#99DBD4]">
             <p className="text-[11px] font-medium tracking-[0.04em]">
-              POLYGRAPH  /  ZERO-TRUST MCP AUDITING
+              CANARYEYE  /  ZERO-TRUST MCP AUDITING
             </p>
             <p className="text-[13px] tracking-[-0.26px]">Verify first. Connect second.</p>
           </footer>

@@ -6,8 +6,21 @@ from pathlib import Path
 _DEFAULT_DOTENV_PATH = Path(__file__).resolve().parent.parent / ".env"
 
 
+def get_env_alias(primary: str, fallback: str, default: str = "") -> str:
+    """Return primary env var if non-empty, else fallback env var, else default."""
+    val = os.environ.get(primary, "").strip()
+    if val:
+        return val
+    fb = os.environ.get(fallback, "").strip()
+    if fb:
+        return fb
+    return default
+
+
 def load_dotenv_if_present(dotenv_path: Path | None = None) -> None:
     """Load non-empty KEY=VALUE pairs from .env into os.environ without overwriting existing keys."""
+    if dotenv_path is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return
     path = dotenv_path or _DEFAULT_DOTENV_PATH
     if not path.is_file():
         return

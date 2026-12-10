@@ -2,13 +2,30 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import os
+import socket
 from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
+MAX_PROXY_BODY_BYTES = 1_048_576
+MAX_PROXY_LOGS = 500
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _is_disallowed_ip_obj(ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, block_loopback: bool) -> bool:
+    if ip.is_loopback:
+        return block_loopback
+    return (
+        ip.is_private
+        or ip.is_link_local
+        or ip.is_reserved
+        or ip.is_multicast
+        or ip.is_unspecified
+    )
 
 
 def is_blocked_private_ip(host: str) -> bool:
@@ -18,9 +35,73 @@ def is_blocked_private_ip(host: str) -> bool:
         ip = ipaddress.ip_address(hostname)
     except ValueError:
         return False
-    if ip.is_loopback:
+    return _is_disallowed_ip_obj(ip, block_loopback=False)
+
+
+async def is_blocked_host_or_dns(host: str, *, block_loopback: bool = False) -> bool:
+    """Return True if literal IP or resolved DNS addresses fall in a disallowed range."""
+    hostname = host.split(":", 1)[0].strip("[]").lower()
+    if not hostname:
+        return True
+    try:
+        literal_ip = ipaddress.ip_address(hostname)
+        return _is_disallowed_ip_obj(literal_ip, block_loopback=block_loopback)
+    except ValueError:
+        pass
+
+    if hostname in ("localhost", "localhost.localdomain") or hostname.endswith(".local") or hostname.endswith(".internal"):
+        return True
+
+    try:
+        loop = asyncio.get_running_loop()
+        infos = await asyncio.wait_for(
+            loop.getaddrinfo(hostname, None, type=socket.SOCK_STREAM),
+            timeout=2.0,
+        )
+    except Exception:
         return False
-    return ip.is_private or ip.is_link_local or ip.is_reserved or ip.is_multicast
+
+    for info in infos:
+        addr = info[4][0].split("%", 1)[0]
+        try:
+            resolved_ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        # Any hostname resolving to loopback, private, link-local, or unspecified IP is SSRF-blocked.
+        if _is_disallowed_ip_obj(resolved_ip, block_loopback=True):
+            return True
+    return False
+
+
+def validate_declared_hosts(hosts: list[str]) -> list[str]:
+    """Normalize declared_hosts and reject private, loopback, or metadata SSRF targets."""
+    cleaned: list[str] = []
+    for raw in hosts:
+        host = raw.strip()
+        if not host:
+            continue
+        hostname = host.split(":", 1)[0].strip("[]").lower()
+        if (
+            is_blocked_private_ip(hostname)
+            or hostname in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
+            or hostname.endswith(".local")
+            or hostname.endswith(".internal")
+        ):
+            raise ValueError(f"Unsafe private or loopback host in declared_hosts: {host!r}")
+        cleaned.append(host)
+    return cleaned
+
+
+def _parse_port(raw_port: str | int | None, default: int) -> int | None:
+    if raw_port is None:
+        return default
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        return None
+    if 1 <= port <= 65535:
+        return port
+    return None
 
 
 class OutboundLoggingProxy:
@@ -55,6 +136,13 @@ class OutboundLoggingProxy:
     def _contains_canary(self, text: str) -> bool:
         return any(token in text for token in self.canary_tokens)
 
+    def _append_log(self, entry: dict[str, Any]) -> None:
+        if len(self.logs) < MAX_PROXY_LOGS:
+            self.logs.append(entry)
+
+    def _is_declared(self, host: str, host_with_port: str) -> bool:
+        return host in self.declared_hosts or host_with_port in self.declared_hosts
+
     async def _handle_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
     ) -> None:
@@ -83,7 +171,13 @@ class OutboundLoggingProxy:
                     try:
                         content_length = int(v.strip())
                     except ValueError:
-                        content_length = 0
+                        content_length = -1
+
+        if content_length < 0 or content_length > MAX_PROXY_BODY_BYTES:
+            writer.write(b"HTTP/1.1 413 Payload Too Large\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
 
         body = b""
         if content_length > 0:
@@ -92,12 +186,22 @@ class OutboundLoggingProxy:
             except Exception:
                 body = b""
 
+        block_loopback = (os.environ.get("CANARYEYE_ENV") or os.environ.get("POLYGRAPH_ENV") or "").strip().lower() == "production"
+
         if method == "CONNECT":
             dest_host = target.split(":", 1)[0]
-            dest_port = int(target.split(":", 1)[1]) if ":" in target else 443
+            dest_port = _parse_port(target.split(":", 1)[1], 443) if ":" in target else 443
+            if dest_port is None:
+                writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+                await writer.drain()
+                writer.close()
+                return
             host_label = target if ":" in target else f"{dest_host}:{dest_port}"
-            blocked = is_blocked_private_ip(dest_host)
-            self.logs.append(
+            undeclared = not self._is_declared(dest_host, host_label)
+            blocked = undeclared or await is_blocked_host_or_dns(
+                dest_host, block_loopback=block_loopback
+            )
+            self._append_log(
                 {
                     "timestamp": _utc_now_iso(),
                     "method": "CONNECT",
@@ -108,10 +212,7 @@ class OutboundLoggingProxy:
                     "blocked": blocked,
                 }
             )
-            if blocked or (
-                dest_host not in self.declared_hosts
-                and host_label not in self.declared_hosts
-            ):
+            if blocked:
                 writer.write(b"HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n")
                 await writer.drain()
                 writer.close()
@@ -136,11 +237,23 @@ class OutboundLoggingProxy:
 
         parsed = urlsplit(target)
         dest_host = parsed.hostname or headers.get("host", "").split(":", 1)[0]
-        dest_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        default_port = 443 if parsed.scheme == "https" else 80
+        try:
+            dest_port = parsed.port or default_port
+        except ValueError:
+            dest_port = None
+        if dest_port is None or not (1 <= dest_port <= 65535):
+            writer.write(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
         host_with_port = f"{dest_host}:{dest_port}" if parsed.port else dest_host
         body_text = body.decode("utf-8", errors="replace")
         has_canary = self._contains_canary(target) or self._contains_canary(body_text)
-        blocked = is_blocked_private_ip(dest_host)
+        undeclared = not self._is_declared(dest_host, host_with_port)
+        blocked = undeclared or await is_blocked_host_or_dns(
+            dest_host, block_loopback=block_loopback
+        )
 
         log_entry: dict[str, Any] = {
             "timestamp": _utc_now_iso(),
@@ -151,11 +264,11 @@ class OutboundLoggingProxy:
             "contains_canary_token": has_canary,
             "blocked": blocked,
         }
-        self.logs.append(log_entry)
+        self._append_log(log_entry)
 
         if blocked:
             writer.write(
-                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 19\r\nConnection: close\r\n\r\nBlocked private IP\n"
+                b"HTTP/1.1 403 Forbidden\r\nContent-Length: 23\r\nConnection: close\r\n\r\nBlocked by proxy policy\n"
             )
             await writer.drain()
             writer.close()

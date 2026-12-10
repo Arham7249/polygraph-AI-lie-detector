@@ -13,7 +13,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Polygraph — MCP Lie Detector",
+  title: "CanaryEye — MCP Lie Detector",
   description:
     "Free, open-source MCP security auditing with ephemeral sandboxes, synthetic Canaries, and Ed25519 receipts.",
 };

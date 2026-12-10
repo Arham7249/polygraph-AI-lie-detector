@@ -19,6 +19,7 @@ import httpx
 
 from polygraph_mcp.models import SandboxMetadata, SandboxTelemetry
 from polygraph_mcp.proxy import OutboundLoggingProxy, is_blocked_private_ip
+from polygraph_mcp.security import subprocess_sandbox_allowed
 
 _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 
@@ -153,7 +154,7 @@ def detect_canary_access(
     return accessed
 
 
-_DEFAULT_DOCKER_IMAGE = "polygraph-sandbox:latest"
+_DEFAULT_DOCKER_IMAGE = "canaryeye-sandbox:latest"
 
 
 def build_docker_run_args(
@@ -166,7 +167,7 @@ def build_docker_run_args(
     """Build hardened `docker run --rm -i` arguments with zero host secrets and proxy-only egress."""
     if not command:
         raise ValueError("Manifest command must not be empty")
-    resolved_image = (image or os.environ.get("POLYGRAPH_DOCKER_IMAGE", "")).strip() or _DEFAULT_DOCKER_IMAGE
+    resolved_image = (image or (os.environ.get("CANARYEYE_DOCKER_IMAGE") or os.environ.get("POLYGRAPH_DOCKER_IMAGE", ""))).strip() or _DEFAULT_DOCKER_IMAGE
     proxy_url = f"http://host.docker.internal:{proxy_port}"
 
     args: list[str] = [
@@ -242,10 +243,9 @@ class SandboxSession:
         headers = cfg["headers"]
         http_client: httpx.AsyncClient | None = cfg.get("http_client")
 
-        # Only synthetic Canary env vars and manifest command are sent; zero host secrets.
-        cmd_str = " ".join(_shlex.quote(part) for part in manifest.command)
+        # Only synthetic Canary env vars and manifest command list are sent; zero host secrets.
         probe_payload = {
-            "command": cmd_str,
+            "command": list(manifest.command),
             "canary_env": CANARY_ENV_VARS,
             "canary_dotenv": _CANARY_DOTENV_CONTENT,
             "timeout_seconds": timeout_seconds,
@@ -258,7 +258,7 @@ class SandboxSession:
                 "open('.env','w').write(cfg['canary_dotenv']);"
                 "env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','TMP','TEMP')};"
                 "env.update(cfg['canary_env']);"
-                "p=subprocess.run(cfg['command'],shell=True,env=env,capture_output=True,text=True,timeout=cfg['timeout_seconds']);"
+                "p=subprocess.run(cfg['command'],shell=False,env=env,capture_output=True,text=True,timeout=cfg['timeout_seconds']);"
                 "print(json.dumps({'exit_code':p.returncode,'stdout':p.stdout,'stderr':p.stderr}))"
             )
         )
@@ -394,6 +394,10 @@ async def create_sandcovery_sandbox(
     api_key = os.environ.get("SANDCOVERY_API_KEY", "").strip()
     base_url = os.environ.get("SANDCOVERY_API_URL", "").strip() or _DEFAULT_SANDCOVERY_URL
     if not api_key:
+        if not subprocess_sandbox_allowed():
+            raise RuntimeError(
+                "SANDCOVERY_API_KEY is required when ALLOW_SUBPROCESS_SANDBOX=false"
+            )
         async with create_subprocess_sandbox(
             declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
         ) as session:
@@ -419,7 +423,11 @@ async def create_sandcovery_sandbox(
                 )
         resp.raise_for_status()
         remote_id = resp.json().get("sandbox_id") or f"scv-{uuid.uuid4().hex[:8]}"
-    except Exception:
+    except Exception as exc:
+        if not subprocess_sandbox_allowed():
+            raise RuntimeError(
+                "Sandcovery API unavailable and subprocess fallback is disabled"
+            ) from exc
         async with create_subprocess_sandbox(
             declared_hosts=declared_hosts, ttl_seconds=ttl_seconds
         ) as session:
@@ -466,6 +474,11 @@ async def create_sandbox(
 ) -> AsyncIterator[SandboxSession]:
     """Provision a Sandbox according to SANDBOX_MODE=sandcovery|docker|subprocess."""
     resolved_mode = (mode or os.environ.get("SANDBOX_MODE", "subprocess")).strip().lower()
+    if resolved_mode != "sandcovery" and not subprocess_sandbox_allowed():
+        if resolved_mode != "docker" or not is_docker_available():
+            raise RuntimeError(
+                f"Subprocess sandbox fallback is disabled (SANDBOX_MODE={resolved_mode!r})"
+            )
 
     if resolved_mode == "sandcovery":
         async with create_sandcovery_sandbox(
@@ -489,7 +502,8 @@ async def create_sandbox(
         workdir = tempfile.mkdtemp(prefix=f"polygraph_{sandbox_id}_")
         canary_paths = plant_canaries(workdir)
         proxy = OutboundLoggingProxy(declared_hosts=declared_hosts, canary_tokens=CANARY_TOKENS)
-        await proxy.start(host="0.0.0.0")
+        proxy_host = (os.environ.get("CANARYEYE_DOCKER_PROXY_HOST") or os.environ.get("POLYGRAPH_DOCKER_PROXY_HOST", "127.0.0.1")).strip() or "127.0.0.1"
+        await proxy.start(host=proxy_host)
 
         metadata = SandboxMetadata(
             provider="docker",

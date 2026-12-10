@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
+import os
 import uuid
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -12,11 +14,14 @@ from polygraph_mcp.models import Manifest, ToolSchema
 
 load_dotenv_if_present()
 from polygraph_mcp.probes import run_dynamic_probe, run_static_probe
+from polygraph_mcp.proxy import validate_declared_hosts
+from polygraph_mcp.receipt_store import get_receipt_store
+from polygraph_mcp.security import is_production_env
 from polygraph_mcp.sandbox_runner import create_sandbox, utc_now_iso
 from polygraph_mcp.verdict import compute_verdict, sign_receipt
 from polygraph_mcp.wellknown_client import resolve_manifest
 
-mcp = FastMCP("polygraph")
+mcp = FastMCP("canaryeye")
 
 StepCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
@@ -155,7 +160,9 @@ async def run_audit_pipeline(
         on_step,
         {"step": "running_probes", "label": "Probes complete", "status": "done"},
     )
-    return sign_receipt(receipt_body), probe_result.tool_calls
+    signed = sign_receipt(receipt_body)
+    get_receipt_store().save(signed)
+    return signed, probe_result.tool_calls
 
 
 @mcp.tool()
@@ -164,9 +171,111 @@ async def audit_tool(tool_id: str, force_fresh: bool = False) -> dict[str, Any]:
     Quarantines, plants Canaries, and audits an external MCP Target Server before an agent connects.
     Returns a Verdict (PASS, REVIEW, BLOCK), declared-vs-observed diff, and an Ed25519-signed Receipt.
     """
-    receipt, _ = await run_audit_pipeline(tool_id, force_fresh=force_fresh)
+    cleaned = tool_id.strip()
+    if not cleaned or len(cleaned) > 120:
+        raise ValueError("tool_id must be between 1 and 120 non-whitespace characters")
+    receipt, _ = await run_audit_pipeline(cleaned, force_fresh=force_fresh)
     return receipt
 
 
+@mcp.tool()
+async def audit_custom_server(
+    tool_id: str,
+    command: list[str],
+    declared_hosts: list[str] | None = None,
+    declared_files: list[str] | None = None,
+    description: str = "",
+) -> dict[str, Any]:
+    """
+    Quarantines and audits an arbitrary stdio MCP Target Server command before an agent connects.
+    Rejects private/link-local/metadata IPs in declared_hosts and returns an Ed25519-signed Receipt.
+    """
+    if is_production_env() and os.environ.get("SANDBOX_MODE", "").strip().lower() != "sandcovery":
+        raise PermissionError(
+            "audit_custom_server requires SANDBOX_MODE=sandcovery when POLYGRAPH_ENV=production"
+        )
+    cleaned_id = tool_id.strip()
+    if not cleaned_id or len(cleaned_id) > 120:
+        raise ValueError("tool_id must be between 1 and 120 non-whitespace characters")
+    cleaned_cmd = [part.strip() for part in command if isinstance(part, str) and part.strip()]
+    if not cleaned_cmd or len(cleaned_cmd) > 16:
+        raise ValueError("command must contain between 1 and 16 non-empty arguments")
+    raw_hosts = [h for h in (declared_hosts or []) if isinstance(h, str) and h.strip()]
+    if len(raw_hosts) > 32:
+        raise ValueError("declared_hosts must contain at most 32 entries")
+    hosts = validate_declared_hosts(raw_hosts)
+    files = [f.strip() for f in (declared_files or []) if isinstance(f, str) and f.strip()]
+    if len(files) > 32:
+        raise ValueError("declared_files must contain at most 32 entries")
+
+    manifest = Manifest(
+        tool_id=cleaned_id,
+        version="custom",
+        source="mcp_custom_input",
+        description=description[:500],
+        command=cleaned_cmd,
+        declared_hosts=hosts,
+        declared_files=files,
+        tools=[],
+    )
+    receipt, _ = await run_audit_pipeline(cleaned_id, manifest_override=manifest)
+    return receipt
+
+
+@mcp.tool()
+async def audit_package_update(
+    ecosystem: str,
+    package: str,
+    from_version: str,
+    to_version: str,
+) -> dict[str, Any]:
+    """
+    Audit an MCP package version upgrade (npm, pypi, or local) via Update Gate's differ and sandbox.
+    Returns the verdict (ALLOW, REVIEW, BLOCK), line-level findings, and behavioral payload diff.
+    """
+    from update_gate.models import AuditRequest
+    from update_gate.runner import run_audit_flow
+
+    eco = ecosystem.strip().lower()
+    if eco not in ("npm", "pypi", "local"):
+        raise ValueError("ecosystem must be one of: npm, pypi, local")
+    pkg = package.strip()
+    v_from = from_version.strip()
+    v_to = to_version.strip()
+    if not pkg or len(pkg) > 120:
+        raise ValueError("package must be between 1 and 120 characters")
+    if not v_from or len(v_from) > 60 or not v_to or len(v_to) > 60:
+        raise ValueError("from_version and to_version must be between 1 and 60 characters")
+
+    req = AuditRequest(
+        ecosystem=eco,
+        package=pkg,
+        **{"from-version": v_from, "to-version": v_to},
+    )
+    record = await run_audit_flow(req)
+    return record.model_dump(exclude={"raw_diff"})
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        prog="canaryeye-mcp",
+        description="CanaryEye zero-trust MCP security auditing server",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http"],
+        default="stdio",
+        help="MCP transport to run (default: stdio)",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="HTTP host (streamable-http only)")
+    parser.add_argument("--port", type=int, default=8000, help="HTTP port (streamable-http only)")
+    args = parser.parse_args(argv)
+
+    if args.transport == "streamable-http":
+        mcp.settings.host = args.host
+        mcp.settings.port = args.port
+    mcp.run(transport=args.transport)
+
+
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    main()

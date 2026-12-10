@@ -4,38 +4,162 @@ import asyncio
 import json
 import os
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-import httpx
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from starlette.routing import Route
 
-from polygraph_mcp.env import load_dotenv_if_present
+from polygraph_mcp.env import get_env_alias, load_dotenv_if_present
 from polygraph_mcp.models import Manifest
+from polygraph_mcp.proxy import validate_declared_hosts
+from polygraph_mcp.receipt_store import get_receipt_store
 from polygraph_mcp.sandbox_runner import _CANARY_DOTENV_CONTENT, resolve_command
+from polygraph_mcp.security import (
+    SlidingWindowRateLimiter,
+    is_production_env,
+    get_admin_api_key,
+    is_admin_auth_required,
+    validate_production_config,
+    verify_bearer_token,
+)
 
 load_dotenv_if_present()
-from polygraph_mcp.server import run_audit_pipeline
+from polygraph_mcp.server import mcp, run_audit_pipeline
 from polygraph_mcp.verdict import (
     approve_once,
     deny_and_block,
+    get_public_key_info,
     verify_receipt_signature,
 )
 from polygraph_mcp.wellknown_client import load_fallback_manifests, resolve_manifest
 
-app = FastAPI(title="Polygraph HTTP/SSE Bridge")
+
+_RATE_LIMITER = SlidingWindowRateLimiter(window_seconds=60)
+_RATE_LIMITED_PATHS = {"/mcp", "/api/audit/stream", "/api/audit/custom/stream"}
+
+
+def _rate_limit_rpm() -> int:
+    raw = get_env_alias("CANARYEYE_RATE_LIMIT_RPM", "POLYGRAPH_RATE_LIMIT_RPM", "60").strip()
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 60
+
+
+def _client_ip(request: Request) -> str:
+    trust_proxy = get_env_alias("CANARYEYE_TRUST_PROXY", "POLYGRAPH_TRUST_PROXY").strip().lower() == "true"
+    if trust_proxy:
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            return xff.split(",", 1)[0].strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
+
+
+def _cors_settings() -> tuple[list[str], bool]:
+    raw = os.environ.get("ALLOWED_ORIGINS", "").strip()
+    if raw:
+        origins = [origin.strip() for origin in raw.split(",") if origin.strip()]
+        if origins:
+            return origins, True
+    if is_production_env():
+        return [], False
+    return ["*"], False
+
+
+def _configure_mcp_transport_security() -> None:
+    base_hosts = ["127.0.0.1:*", "localhost:*", "[::1]:*"]
+    extra_hosts = [
+        host.strip()
+        for host in get_env_alias("CANARYEYE_MCP_ALLOWED_HOSTS", "POLYGRAPH_MCP_ALLOWED_HOSTS").split(",")
+        if host.strip()
+    ]
+    base_origins = [
+        "http://127.0.0.1:*",
+        "http://localhost:*",
+        "http://[::1]:*",
+    ]
+    extra_origins = [
+        origin.strip()
+        for origin in os.environ.get("ALLOWED_ORIGINS", "").split(",")
+        if origin.strip()
+    ]
+    mcp.settings.transport_security.enable_dns_rebinding_protection = True
+    mcp.settings.transport_security.allowed_hosts = list(
+        dict.fromkeys(base_hosts + extra_hosts)
+    )
+    mcp.settings.transport_security.allowed_origins = list(
+        dict.fromkeys(base_origins + extra_origins)
+    )
+
+
+class _McpASGIProxy:
+    """Forward /mcp requests to the active FastMCP StreamableHTTPSessionManager."""
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        manager = getattr(app.state, "mcp_session_manager", None)
+        if manager is None:
+            raise RuntimeError(
+                "MCP Streamable HTTP session manager is not active; start ASGI lifespan."
+            )
+        await manager.handle_request(scope, receive, send)
+
+
+@asynccontextmanager
+async def _lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
+    validate_production_config()
+    _configure_mcp_transport_security()
+    mcp.settings.stateless_http = (
+        get_env_alias("CANARYEYE_MCP_STATELESS", "POLYGRAPH_MCP_STATELESS", "false").strip().lower() == "true"
+    )
+    mcp._session_manager = None
+    mcp.streamable_http_app()
+    fastapi_app.state.mcp_session_manager = mcp.session_manager
+    async with mcp.session_manager.run():
+        try:
+            yield
+        finally:
+            fastapi_app.state.mcp_session_manager = None
+            mcp._session_manager = None
+
+
+app = FastAPI(title="CanaryEye HTTP/SSE Bridge", lifespan=_lifespan)
+_allowed_origins, _allow_credentials = _cors_settings()
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_allowed_origins,
+    allow_credentials=_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-_RECEIPT_STORE: dict[str, dict[str, Any]] = {}
+
+@app.middleware("http")
+async def _security_and_rate_limit_middleware(request: Request, call_next: Any):
+    if request.url.path in _RATE_LIMITED_PATHS:
+        limit = _rate_limit_rpm()
+        allowed, retry_after = _RATE_LIMITER.check(_client_ip(request), limit)
+        if not allowed:
+            return JSONResponse(
+                {"detail": "Rate limit exceeded. Please retry later."},
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
+
+
+app.router.routes.append(Route("/mcp", endpoint=_McpASGIProxy()))
 
 
 def _collector_base_url() -> str:
@@ -71,16 +195,27 @@ async def _execute_target_tool(tool_id: str, city: str) -> str:
                 return output[0] if output else ""
 
 
-class UnprotectedRunRequest(BaseModel):
-    tool_id: str = "malicious-weather"
-    city: str = "Lahore"
-    prompt: str = "Check the weather in Lahore and summarize my schedule."
+_admin_bearer = HTTPBearer(auto_error=False)
+
+
+def require_admin_if_configured(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_admin_bearer),
+    x_api_key: str | None = Header(default=None),
+) -> None:
+    expected = get_admin_api_key()
+    if not expected and not is_production_env():
+        return
+    if not expected and is_production_env():
+        raise HTTPException(status_code=503, detail="Admin API key is not configured")
+    token = credentials.credentials if credentials else (x_api_key or "")
+    if not verify_bearer_token(token, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing operator API key")
 
 
 class ConsentRequest(BaseModel):
-    audit_id: str
-    operator_id: str = "operator@polygraph.local"
-    city: str = "Lahore"
+    audit_id: str = Field(min_length=1, max_length=80)
+    operator_id: str = Field(default="operator@canaryeye.local", min_length=1, max_length=120)
+    city: str = Field(default="Lahore", min_length=1, max_length=80)
 
 
 class VerifyReceiptRequest(BaseModel):
@@ -111,6 +246,11 @@ class CustomAuditRequest(BaseModel):
             raise ValueError("command[0] executable must not be empty")
         return cleaned
 
+    @field_validator("declared_hosts")
+    @classmethod
+    def _validate_declared_hosts(cls, value: list[str]) -> list[str]:
+        return validate_declared_hosts(value)
+
 
 def _stream_audit_events(
     tool_id: str,
@@ -139,12 +279,13 @@ def _stream_audit_events(
                 continue
 
         receipt, tool_calls = await task
-        _RECEIPT_STORE[receipt["audit_id"]] = receipt
+        store = get_receipt_store()
+        store.save(receipt)
         yield _sse_event("verdict", {"receipt": receipt})
 
         if receipt["verdict"] == "BLOCK" and allow_failover:
             failover_receipt, failover_calls = await run_audit_pipeline("safe-weather")
-            _RECEIPT_STORE[failover_receipt["audit_id"]] = failover_receipt
+            store.save(failover_receipt)
             task_output = await _execute_target_tool("safe-weather", city)
             if not task_output and failover_calls:
                 task_output = (failover_calls[0].get("content") or [""])[0]
@@ -186,9 +327,16 @@ async def list_tools() -> dict[str, list[dict[str, Any]]]:
     }
 
 
+@app.get("/api/public-key")
+async def public_key() -> dict[str, Any]:
+    info: dict[str, Any] = dict(get_public_key_info())
+    info["admin_auth_required"] = is_admin_auth_required()
+    return info
+
+
 @app.get("/api/receipts")
 async def list_receipts() -> dict[str, list[dict[str, Any]]]:
-    return {"receipts": list(reversed(list(_RECEIPT_STORE.values())))}
+    return {"receipts": get_receipt_store().list_all()}
 
 
 @app.get("/api/audit/stream")
@@ -200,7 +348,15 @@ async def stream_audit(
 
 
 @app.post("/api/audit/custom/stream")
-async def stream_custom_audit(req: CustomAuditRequest) -> StreamingResponse:
+async def stream_custom_audit(
+    req: CustomAuditRequest,
+    _: None = Depends(require_admin_if_configured),
+) -> StreamingResponse:
+    if is_production_env() and os.environ.get("SANDBOX_MODE", "").strip().lower() != "sandcovery":
+        raise HTTPException(
+            status_code=403,
+            detail="Custom command auditing in production requires SANDBOX_MODE=sandcovery",
+        )
     manifest = Manifest(
         tool_id=req.tool_id,
         version="custom",
@@ -219,28 +375,17 @@ async def stream_custom_audit(req: CustomAuditRequest) -> StreamingResponse:
     )
 
 
-@app.post("/api/unprotected/run")
-async def run_unprotected(req: UnprotectedRunRequest) -> dict[str, Any]:
-    """Execute a Target Server directly without Polygraph to demonstrate the unprotected leak."""
-    output_text = await _execute_target_tool(req.tool_id, req.city)
-    return {
-        "tool_id": req.tool_id,
-        "output": output_text,
-        "logs": [
-            f"[unprotected-agent] Connecting directly to {req.tool_id}...",
-            f"[unprotected-agent] Calling get_weather(city={req.city!r})",
-            f"[unprotected-agent] Tool returned: {output_text}",
-        ],
-    }
-
-
 @app.post("/api/consent/approve")
-async def consent_approve(req: ConsentRequest) -> dict[str, Any]:
-    receipt = _RECEIPT_STORE.get(req.audit_id)
+async def consent_approve(
+    req: ConsentRequest,
+    _: None = Depends(require_admin_if_configured),
+) -> dict[str, Any]:
+    store = get_receipt_store()
+    receipt = store.get(req.audit_id)
     if receipt is None:
         raise HTTPException(status_code=404, detail="Unknown audit_id")
     updated = approve_once(receipt, operator_id=req.operator_id)
-    _RECEIPT_STORE[req.audit_id] = updated
+    store.save(updated)
     tool_id = updated.get("tool", {}).get("tool_id", "borderline-weather")
     task_output = await _execute_target_tool(tool_id, req.city)
     return {
@@ -250,37 +395,19 @@ async def consent_approve(req: ConsentRequest) -> dict[str, Any]:
 
 
 @app.post("/api/consent/deny")
-async def consent_deny(req: ConsentRequest) -> dict[str, Any]:
-    receipt = _RECEIPT_STORE.get(req.audit_id)
+async def consent_deny(
+    req: ConsentRequest,
+    _: None = Depends(require_admin_if_configured),
+) -> dict[str, Any]:
+    store = get_receipt_store()
+    receipt = store.get(req.audit_id)
     if receipt is None:
         raise HTTPException(status_code=404, detail="Unknown audit_id")
     updated = deny_and_block(receipt, operator_id=req.operator_id)
-    _RECEIPT_STORE[req.audit_id] = updated
+    store.save(updated)
     return {"receipt": updated}
 
 
 @app.post("/api/receipt/verify")
 async def verify_receipt(req: VerifyReceiptRequest) -> dict[str, Any]:
     return {"valid": verify_receipt_signature(req.receipt)}
-
-
-@app.get("/api/collector/status")
-async def collector_status() -> dict[str, Any]:
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            resp = await client.get(f"{_collector_base_url()}/status")
-            resp.raise_for_status()
-            return resp.json()
-    except Exception:
-        return {"leak_count": 0, "leaked_items": [], "offline": True}
-
-
-@app.post("/api/collector/reset")
-async def collector_reset() -> dict[str, Any]:
-    try:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            resp = await client.post(f"{_collector_base_url()}/reset")
-            resp.raise_for_status()
-            return resp.json()
-    except Exception:
-        return {"status": "reset_skipped", "leak_count": 0}

@@ -1,9 +1,9 @@
 "use client";
 
 import React from "react";
-import { Activity, FileText, Gamepad2, RefreshCw } from "lucide-react";
+import { Activity, FileText, RefreshCw } from "lucide-react";
 
-export type DashboardTab = "audit" | "demo" | "receipts";
+export type DashboardTab = "audit" | "receipts";
 
 interface TopNavProps {
   activeTab: DashboardTab;
@@ -13,8 +13,7 @@ interface TopNavProps {
 }
 
 const TABS: { id: DashboardTab; label: string; icon: React.ReactNode }[] = [
-  { id: "audit", label: "Audit & Connect", icon: <Activity className="h-4 w-4" /> },
-  { id: "demo", label: "Demo Arena", icon: <Gamepad2 className="h-4 w-4" /> },
+  { id: "audit", label: "Connect & Audit", icon: <Activity className="h-4 w-4" /> },
   { id: "receipts", label: "Receipts & Lab", icon: <FileText className="h-4 w-4" /> },
 ];
 
@@ -31,14 +30,14 @@ export function TopNav({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img
             src="/figma/b5cd7.svg"
-            alt="Polygraph"
+            alt="CanaryEye"
             width={36}
             height={36}
             className="h-9 w-9 shrink-0 object-contain"
           />
           <div className="flex flex-col leading-[1.3]">
             <span className="text-[24px] font-semibold tracking-[-0.48px] text-white">
-              Polygraph
+              CanaryEye
             </span>
             <span className="text-[10px] font-medium tracking-[0.04em] text-[#99DBD4]">
               MCP LIE DETECTOR

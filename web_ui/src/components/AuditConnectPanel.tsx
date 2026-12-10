@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Activity, ArrowRight, CheckCircle2, Server, ShieldCheck } from "lucide-react";
+import { Activity, ArrowRight, CheckCircle2, KeyRound, Server, ShieldCheck } from "lucide-react";
 import { AgentConfigGenerator } from "@/components/AgentConfigGenerator";
 import { ConsentCard } from "@/components/ConsentCard";
 import { DiffMatrix } from "@/components/DiffMatrix";
@@ -68,9 +68,21 @@ export function AuditConnectPanel({ apiBaseUrl, onReceiptCreated }: AuditConnect
   const [receipt, setReceipt] = useState<AuditReceipt | null>(null);
   const [showConsent, setShowConsent] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
+  const [adminAuthRequired, setAdminAuthRequired] = useState(false);
+  const [operatorKey, setOperatorKey] = useState("");
 
   useEffect(() => {
     let active = true;
+    fetch(`${apiBaseUrl}/api/public-key`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && typeof data?.admin_auth_required === "boolean") {
+          setAdminAuthRequired(data.admin_auth_required);
+        }
+      })
+      .catch(() => {
+        // ignore if offline
+      });
     fetch(`${apiBaseUrl}/api/tools`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -150,9 +162,13 @@ export function AuditConnectPanel({ apiBaseUrl, onReceiptCreated }: AuditConnect
           .map((h) => h.trim())
           .filter(Boolean);
 
+        const headers: Record<string, string> = { "Content-Type": "application/json" };
+        if (operatorKey.trim()) {
+          headers.Authorization = `Bearer ${operatorKey.trim()}`;
+        }
         const resp = await fetch(`${apiBaseUrl}/api/audit/custom/stream`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers,
           body: JSON.stringify({
             tool_id: customToolId.trim(),
             command: cmdParts,
@@ -194,15 +210,24 @@ export function AuditConnectPanel({ apiBaseUrl, onReceiptCreated }: AuditConnect
     if (!receipt) return;
     setConsentBusy(true);
     try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (operatorKey.trim()) {
+        headers.Authorization = `Bearer ${operatorKey.trim()}`;
+      }
       const resp = await fetch(`${apiBaseUrl}/api/consent/${action}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ audit_id: receipt.audit_id, operator_id: "console@operator" }),
+        headers,
+        body: JSON.stringify({ audit_id: receipt.audit_id, operator_id: "console@canaryeye.local" }),
       });
       const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.detail || `HTTP ${resp.status}`);
+      }
       setReceipt(data.receipt);
       onReceiptCreated?.(data.receipt);
       setShowConsent(false);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
       setConsentBusy(false);
     }
@@ -210,8 +235,17 @@ export function AuditConnectPanel({ apiBaseUrl, onReceiptCreated }: AuditConnect
 
   const activePresetObj = presets.find((p) => p.tool_id === selectedPreset);
 
+  const customCmdParts =
+    mode === "custom" ? customCommand.trim().split(/\s+/).filter(Boolean) : undefined;
+
   return (
     <div className="space-y-6">
+      <AgentConfigGenerator
+        apiBaseUrl={apiBaseUrl}
+        receipt={receipt}
+        targetCommand={customCmdParts}
+      />
+
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 items-stretch">
         <div className="space-y-6 lg:col-span-6">
           <div className="rounded-[24px] bg-[#00211D] p-7 space-y-6">
@@ -308,6 +342,29 @@ export function AuditConnectPanel({ apiBaseUrl, onReceiptCreated }: AuditConnect
               </div>
             )}
 
+            {(adminAuthRequired || operatorKey.length > 0 || mode === "custom") && (
+              <div className="space-y-1.5 rounded-[12px] bg-[#001412] p-3.5">
+                <label
+                  htmlFor="canaryeye-operator-key"
+                  className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-[0.04em] text-[#99DBD4]"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-[#66CABE]" />
+                  <span>
+                    Operator API Key {adminAuthRequired ? "(Required for Custom / Consent)" : "(Optional)"}
+                  </span>
+                </label>
+                <input
+                  id="canaryeye-operator-key"
+                  type="password"
+                  value={operatorKey}
+                  onChange={(e) => setOperatorKey(e.target.value)}
+                  placeholder="Enter CANARYEYE_ADMIN_API_KEY"
+                  autoComplete="off"
+                  className="w-full rounded-[8px] bg-[#00211D] px-3 py-2 font-mono text-xs text-white placeholder-[#99DBD4]/50 focus:outline-none focus:ring-1 focus:ring-[#00A693]"
+                />
+              </div>
+            )}
+
             {errorMsg && (
               <div className="rounded-[12px] border border-red-500/40 bg-red-950/60 p-3 text-xs text-red-300">
                 {errorMsg}
@@ -319,11 +376,9 @@ export function AuditConnectPanel({ apiBaseUrl, onReceiptCreated }: AuditConnect
               disabled={running}
               className="flex w-full items-center justify-center rounded-[6px] bg-[#00A693] px-9 py-5 text-[18px] font-semibold tracking-[-0.36px] text-[#001412] transition-colors hover:bg-[#66CABE] disabled:opacity-50"
             >
-              {running ? "Quarantining & Probing..." : "Run Polygraph Audit"}
+              {running ? "Quarantining & Probing..." : "Run CanaryEye Audit"}
             </button>
           </div>
-
-          <AgentConfigGenerator receipt={receipt} />
         </div>
 
         <div className="flex flex-col rounded-[24px] bg-[#00211D] p-7 space-y-5 lg:col-span-6">
@@ -382,7 +437,7 @@ export function AuditConnectPanel({ apiBaseUrl, onReceiptCreated }: AuditConnect
           <div className="flex items-center gap-3 text-[14px] tracking-[-0.28px] text-[#99DBD4]">
             <ArrowRight className="h-4 w-4 shrink-0 text-[#66CABE]" />
             <span>
-              Select a preset or enter a custom MCP command, then click Run Polygraph Audit to
+              Select a preset or enter a custom MCP command, then click Run CanaryEye Audit to
               continue.
             </span>
           </div>

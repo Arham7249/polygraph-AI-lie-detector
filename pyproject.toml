@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "polygraph-mcp"
+name = "canaryeye-mcp"
 version = "0.1.0"
-description = "Polygraph MCP security auditing server"
+description = "CanaryEye MCP security auditing server"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -27,6 +27,8 @@ dev = [
 include = ["polygraph_mcp*", "demo_suite*", "update_gate*"]
 
 [project.scripts]
+canaryeye-mcp = "polygraph_mcp.server:main"
+polygraph-mcp = "polygraph_mcp.server:main"
 update-gate = "update_gate.cli:main"
 
 [tool.setuptools.package-data]

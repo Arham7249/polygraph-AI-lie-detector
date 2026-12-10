@@ -4,11 +4,14 @@ import io
 import tarfile
 import zipfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import httpx
 
 from update_gate.http_transport import request_bytes, request_json
+
+_MAX_MEMBER_BYTES = 10 * 1024 * 1024
+_MAX_TOTAL_EXTRACT_BYTES = 50 * 1024 * 1024
 
 
 @dataclass
@@ -18,35 +21,63 @@ class FetchedPair:
     provenance_regression: bool = False
 
 
+def _resolve_safe_extract_path(dest_root: Path, raw_name: str, *, strip_leading: bool) -> Path:
+    normalized = raw_name.replace("\\", "/")
+    posix = PurePosixPath(normalized)
+    if posix.is_absolute() or normalized.startswith("/"):
+        raise ValueError(f"Unsafe absolute archive member path: {raw_name}")
+    parts = [p for p in posix.parts if p not in ("", ".")]
+    if strip_leading and len(parts) > 1:
+        parts = parts[1:]
+    if not parts or any(p == ".." or ":" in p for p in parts):
+        raise ValueError(f"Unsafe archive member path: {raw_name}")
+    target = (dest_root / Path(*parts)).resolve()
+    if not target.is_relative_to(dest_root):
+        raise ValueError(f"Archive member escapes destination directory: {raw_name}")
+    return target
+
+
 def _safe_extract_tar(raw_bytes: bytes, dest_dir: Path) -> None:
     dest_root = dest_dir.resolve()
+    total_bytes = 0
     with tarfile.open(fileobj=io.BytesIO(raw_bytes), mode="r:gz") as tf:
         for member in tf.getmembers():
             if not member.isfile():
                 continue
-            parts = Path(member.name).parts
-            # Strip leading package/ or <pkg>-<ver>/ wrapper folder when present
-            rel_parts = parts[1:] if len(parts) > 1 else parts
-            target = (dest_root / Path(*rel_parts)).resolve()
-            if not str(target).startswith(str(dest_root)):
-                raise ValueError(f"Unsafe tar member path: {member.name}")
+            if member.size < 0 or member.size > _MAX_MEMBER_BYTES:
+                raise ValueError(f"Archive member exceeds size limit: {member.name}")
+            total_bytes += member.size
+            if total_bytes > _MAX_TOTAL_EXTRACT_BYTES:
+                raise ValueError("Archive total extracted size exceeds limit")
+            target = _resolve_safe_extract_path(dest_root, member.name, strip_leading=True)
             target.parent.mkdir(parents=True, exist_ok=True)
             extracted = tf.extractfile(member)
             if extracted is not None:
-                target.write_bytes(extracted.read())
+                data = extracted.read(_MAX_MEMBER_BYTES + 1)
+                if len(data) > _MAX_MEMBER_BYTES:
+                    raise ValueError(f"Archive member exceeds size limit: {member.name}")
+                target.write_bytes(data)
 
 
 def _safe_extract_zip(raw_bytes: bytes, dest_dir: Path) -> None:
     dest_root = dest_dir.resolve()
+    total_bytes = 0
     with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
         for info in zf.infolist():
             if info.is_dir():
                 continue
-            target = (dest_root / info.filename).resolve()
-            if not str(target).startswith(str(dest_root)):
-                raise ValueError(f"Unsafe zip member path: {info.filename}")
+            if info.file_size < 0 or info.file_size > _MAX_MEMBER_BYTES:
+                raise ValueError(f"Archive member exceeds size limit: {info.filename}")
+            total_bytes += info.file_size
+            if total_bytes > _MAX_TOTAL_EXTRACT_BYTES:
+                raise ValueError("Archive total extracted size exceeds limit")
+            target = _resolve_safe_extract_path(dest_root, info.filename, strip_leading=False)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(zf.read(info.filename))
+            with zf.open(info, "r") as member_fp:
+                data = member_fp.read(_MAX_MEMBER_BYTES + 1)
+                if len(data) > _MAX_MEMBER_BYTES:
+                    raise ValueError(f"Archive member exceeds size limit: {info.filename}")
+                target.write_bytes(data)
 
 
 async def fetch_npm_versions(

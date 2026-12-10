@@ -1,1 +1,1 @@
-"""Polygraph MCP security auditing package."""
+"""CanaryEye MCP security auditing server."""
