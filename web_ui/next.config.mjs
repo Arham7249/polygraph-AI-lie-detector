@@ -1,4 +1,11 @@
 /** @type {import('next').NextConfig} */
+// Next evaluates strings in its dev refresh runtime, so dev needs unsafe-eval.
+// Production keeps the strict script-src.
+const isDev = process.env.NODE_ENV !== "production";
+const scriptSrc = isDev
+  ? "script-src 'self' 'unsafe-inline' 'unsafe-eval'"
+  : "script-src 'self' 'unsafe-inline'";
+
 const nextConfig = {
   output: "standalone",
   async headers() {
@@ -17,7 +24,7 @@ const nextConfig = {
             key: "Content-Security-Policy",
             value: [
               "default-src 'self'",
-              "script-src 'self' 'unsafe-inline'",
+              scriptSrc,
               "style-src 'self' 'unsafe-inline'",
               "img-src 'self' data:",
               "font-src 'self' data:",

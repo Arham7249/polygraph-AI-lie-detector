@@ -1,15 +1,33 @@
 import type { Metadata } from "next";
-import { Outfit, JetBrains_Mono } from "next/font/google";
+import {
+  DM_Mono,
+  Instrument_Sans,
+  JetBrains_Mono,
+  Manrope,
+} from "next/font/google";
 import "./globals.css";
+import "./figma.css";
+import "./runtime.css";
 
-const outfit = Outfit({
+const instrumentSans = Instrument_Sans({
   subsets: ["latin"],
-  variable: "--font-outfit",
+  variable: "--font-instrument",
+});
+
+const manrope = Manrope({
+  subsets: ["latin"],
+  variable: "--font-manrope",
+});
+
+const dmMono = DM_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500"],
+  variable: "--font-dmmono",
 });
 
 const jetbrainsMono = JetBrains_Mono({
   subsets: ["latin"],
-  variable: "--font-mono",
+  variable: "--font-jetbrains",
 });
 
 export const metadata: Metadata = {
@@ -24,12 +42,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${outfit.variable} ${jetbrainsMono.variable} dark`}>
-      <body
-        className={`${outfit.className} min-h-screen bg-[#001412] text-white antialiased selection:bg-[#00A693]/30 selection:text-white`}
-      >
-        {children}
-      </body>
+    <html
+      lang="en"
+      className={`${instrumentSans.variable} ${manrope.variable} ${jetbrainsMono.variable} ${dmMono.variable}`}
+    >
+      <body>{children}</body>
     </html>
   );
 }

@@ -1,0 +1,14 @@
+npm notice run canaryeye-web-ui@0.1.0 dev
+npm notice run next dev -p 3100
+   ▲ Next.js 15.1.0
+   - Local:        http://localhost:3100
+   - Network:      http://192.168.1.109:3100
+
+ ✓ Starting...
+ ✓ Ready in 23.2s
+ ○ Compiling / ...
+ ✓ Compiled / in 6.1s (649 modules)
+ GET / 200 in 6868ms
+ ✓ Compiled in 981ms (326 modules)
+ GET / 200 in 1732ms
+ GET / 200 in 467ms
