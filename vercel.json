@@ -1,0 +1,44 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "app": {
+      "root": ".",
+      "framework": "fastapi",
+      "entrypoint": "polygraph_mcp.api:app"
+    },
+    "web_ui": {
+      "root": "web_ui",
+      "framework": "nextjs",
+      "bindings": [
+        {
+          "type": "service",
+          "service": "app",
+          "format": "url",
+          "env": "CANARYEYE_BACKEND_URL"
+        }
+      ]
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/health",
+      "destination": { "service": "app" }
+    },
+    {
+      "source": "/mcp",
+      "destination": { "service": "app" }
+    },
+    {
+      "source": "/mcp/(.*)",
+      "destination": { "service": "app" }
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": { "service": "app" }
+    },
+    {
+      "source": "/(.*)",
+      "destination": { "service": "web_ui" }
+    }
+  ]
+}

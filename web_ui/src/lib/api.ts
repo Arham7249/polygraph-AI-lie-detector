@@ -1,7 +1,24 @@
-export const API_BASE =
-  process.env.NEXT_PUBLIC_CANARYEYE_API_URL ||
-  process.env.NEXT_PUBLIC_POLYGRAPH_API_URL ||
-  "http://127.0.0.1:8000";
+export function resolveApiBase(): string {
+  const configured =
+    process.env.NEXT_PUBLIC_CANARYEYE_API_URL ||
+    process.env.NEXT_PUBLIC_POLYGRAPH_API_URL;
+  if (configured) return configured.replace(/\/+$/, "");
+
+  if (typeof window !== "undefined") {
+    const { hostname, port } = window.location;
+    if (
+      (hostname === "localhost" || hostname === "127.0.0.1") &&
+      (port === "3000" || port === "3001")
+    ) {
+      return "http://127.0.0.1:8000";
+    }
+    return "";
+  }
+
+  return process.env.CANARYEYE_BACKEND_URL || "";
+}
+
+export const API_BASE = resolveApiBase();
 
 /** Signed audit receipt as produced by the CanaryEye backend. */
 export interface AuditReceipt {

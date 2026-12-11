@@ -81,6 +81,12 @@ def _configure_mcp_transport_security() -> None:
         for host in get_env_alias("CANARYEYE_MCP_ALLOWED_HOSTS", "POLYGRAPH_MCP_ALLOWED_HOSTS").split(",")
         if host.strip()
     ]
+    vercel_hosts = [
+        os.environ.get(var, "").strip()
+        for var in ("VERCEL_URL", "VERCEL_BRANCH_URL", "VERCEL_PROJECT_PRODUCTION_URL")
+        if os.environ.get(var, "").strip()
+    ]
+    extra_hosts.extend(vercel_hosts)
     base_origins = [
         "http://127.0.0.1:*",
         "http://localhost:*",
@@ -91,6 +97,7 @@ def _configure_mcp_transport_security() -> None:
         for origin in os.environ.get("ALLOWED_ORIGINS", "").split(",")
         if origin.strip()
     ]
+    extra_origins.extend(f"https://{host}" for host in vercel_hosts)
     mcp.settings.transport_security.enable_dns_rebinding_protection = True
     mcp.settings.transport_security.allowed_hosts = list(
         dict.fromkeys(base_hosts + extra_hosts)
