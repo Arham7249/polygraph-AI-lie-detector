@@ -712,6 +712,12 @@
 /* Hero headline: two words on the first line, everything else on one line. */
 .hero {
   grid-template-columns: 1fr 1fr;
+  min-height: 460px;
+  align-items: start;
+}
+
+.hero-copy {
+  padding: 24px 0 48px;
 }
 
 .hero h1 {
